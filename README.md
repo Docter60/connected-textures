@@ -34,14 +34,15 @@ Optional command options:
 
 ### Dependencies
 
-* premake5 for creating solution or makefile
-* glm as git submodule
+* CMake 3.16 or newer
+* A C++17 compiler (GCC, Clang or MSVC)
 
 ### Building
-* Creating project files requires premake5. Install premake if not installed already.
-* Install glm as a git submodule by running `git submodule init` and then `git submodule update`
-* Either use generate scripts or use premake on command line to create project files
-* Build the executable using either make or visual studio
+```
+cmake -S . -B build
+cmake --build build --config Release
+```
+The executable is written to `build/` (`build/Release/` with Visual Studio).
 
 ### Executing program
 
@@ -68,15 +69,14 @@ You can view an example settings file in the [demo](https://github.com/docter60/
 ---
 Test images are provided in the test folder. From the repository directory, run this command on Windows:
 ```
-.\bin\Debug\ct.exe -t test\white128.png -b test\black128.png -o test\out128.png
+.\build\Release\ct.exe -t test\white128.png -b test\black128.png -o test\out128.png
 ```
 Or this command on linux:
 ```
-./bin/Debug/ct -t test/white128.png -b test/black128.png -o test/out128.png
+./build/ct -t test/white128.png -b test/black128.png -o test/out128.png
 ```
 <br /><br /><br />
 
 ## Acknowledgments
 ---
 * Uses [stb_image](https://github.com/nothings/stb) and [stb_image_write](https://github.com/nothings/stb)
-* Uses [glm](https://github.com/g-truc/glm)

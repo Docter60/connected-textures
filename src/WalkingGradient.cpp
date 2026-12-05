@@ -5,17 +5,41 @@
  */
 #include "WalkingGradient.h"
 
+#include <algorithm>
 #include <chrono>
-#include <glm/vec2.hpp>
-#include <glm/gtx/closest_point.hpp>
-//#include <glm/gtx/polar_coordinates.hpp> // no vec2 function
-#include <iomanip>
-#include <iostream>
-#include <limits>
 #include <cmath>
 #include <random>
 
 #include "stb_image_write.h"
+
+namespace glm {
+    /** Minimal 2D vector; replaces the three glm features this file used. */
+    struct vec2 {
+        float x = 0.0f, y = 0.0f;
+        vec2() = default;
+        vec2(float x_, float y_) : x(x_), y(y_) {}
+        vec2 operator+(const vec2& o) const { return {x + o.x, y + o.y}; }
+        vec2 operator-(const vec2& o) const { return {x - o.x, y - o.y}; }
+        vec2 operator*(float s) const { return {x * s, y * s}; }
+    };
+
+    static float dot(const vec2& a, const vec2& b) { return a.x * b.x + a.y * b.y; }
+
+    static float distance(const vec2& a, const vec2& b) {
+        vec2 d = a - b;
+        return std::sqrt(dot(d, d));
+    }
+
+    /** Closest point to p on the segment a-b. */
+    static vec2 closestPointOnLine(const vec2& p, const vec2& a, const vec2& b) {
+        vec2 ab = b - a;
+        float len2 = dot(ab, ab);
+        if (len2 <= 0.0f)
+            return a;
+        float t = std::clamp(dot(p - a, ab) / len2, 0.0f, 1.0f);
+        return a + ab * t;
+    }
+}
 
 #ifndef M_PI_2
 #define M_PI_2 3.14159265358979323846 / 2.0
@@ -91,7 +115,7 @@ static glm::vec2* generateCornerSamples(const WGSettings& wgs) {
 
 static float generateEdgeGradientPixel(glm::vec2* samples, int x, int y, const WGSettings& wgs) {
     float dw = wgs.width * wgs.height;
-    glm::vec2 v = { x, y }, currentPoint, closestPoint = {0.f, 0.f};
+    glm::vec2 v((float)x, (float)y), currentPoint, closestPoint = {0.f, 0.f};
     for(int i = 1; i < wgs.sampleCount; ++i) {
         currentPoint = glm::closestPointOnLine(v, samples[i], samples[i - 1]);
         float d = glm::distance(v, currentPoint);
@@ -109,7 +133,7 @@ static float generateEdgeGradientPixel(glm::vec2* samples, int x, int y, const W
 static float generateCornerGradientPixel(glm::vec2* samples, int x, int y, const WGSettings& wgs) {
     int sampleCount = M_PI_4 * wgs.sampleCount; // Quarter circle ratio
     float dw = wgs.width * wgs.height;
-    glm::vec2 v = {x, y}, currentPoint, closestPoint;
+    glm::vec2 v((float)x, (float)y), currentPoint, closestPoint;
     for(int i = 1; i < sampleCount; ++i) {
         currentPoint = glm::closestPointOnLine(v, samples[i - 1], samples[i]);
         float d = glm::distance(v, currentPoint);

@@ -11,3 +11,4 @@ ct.make
 *.sln
 *.vcxproj
 *vcxproj.user
+build*/
