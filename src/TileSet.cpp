@@ -71,7 +71,7 @@ Image TileSet::layerImage(int id, int variant, int layer, int frame) const {
         std::vector<const Gradient*> pointers;
         for (const Gradient& g : seams)
             pointers.push_back(&g);
-        return weightImage(pointers);
+        return isometric ? isometricImage(weightImage(pointers), 1, 1, tileWidth) : weightImage(pointers);
     }
     if (layer < 0 || layer >= layerCount())
         throw std::out_of_range("TileSet: no layer " + std::to_string(layer));
@@ -329,6 +329,10 @@ TileSet generateTileSet(const TileSetInputs& inputs, const TileSetOptions& optio
         throw std::invalid_argument("tide must not be negative");
     if (!(options.follow >= 0.0 && options.follow <= 1.0))
         throw std::invalid_argument("follow must be between 0 and 1");
+    if (options.isometric && width != height)
+        throw std::invalid_argument("Isometric tiles are made from square tiles");
+    if (options.isometric && options.isoWidth % 4 != 0)
+        throw std::invalid_argument("The width of isometric tiles must be a multiple of 4");
     if (options.follow > 0.0 && options.kind != TileKind::Corner)
         throw std::invalid_argument("Seams follow the textures in corner tiles only");
     if (!options.tileSeeds.empty() && options.kind != TileKind::Corner)
@@ -609,6 +613,20 @@ TileSet generateTileSet(const TileSetInputs& inputs, const TileSetOptions& optio
                                                 options.colorSpace);
         }
     });
+
+    // Isometric tiles: every finished image becomes a diamond
+    if (options.isometric) {
+        const int isoWidth = options.isoWidth > 0 ? options.isoWidth : width / 4 * 4;
+        if (isoWidth < 4)
+            throw std::invalid_argument("Tiles are too small for isometric tiles");
+        for (std::vector<Image>& layer : set.layers_)
+            parallelFor((int)layer.size(), [&](int i) { layer[i] = isometricImage(layer[i], 1, 1, isoWidth); });
+        set.isometric = true;
+        set.squareSize = width;
+        set.tileWidth = isoWidth;
+        set.tileHeight = isoWidth / 2;
+        set.channels = set.layers_[0][0].channels;
+    }
     return set;
 }
 
@@ -923,10 +941,24 @@ Image renderMap(const TileSet& set, const std::vector<std::string>& grid, int fr
     };
 
     const int w = set.tileWidth, h = set.tileHeight;
+    // A map of columns x rows tiles: side by side, or diamonds on an isometric grid (columns
+    // down to the right, rows down to the left), drawn over each other at their transparent edges
+    auto newMap = [&](long columns, long rows) {
+        return set.isometric ? Image((int)(columns + rows) * w / 2, (int)(columns + rows) * h / 2, set.channels, set.depth)
+                             : Image(w * (int)columns, h * (int)rows, set.channels, set.depth);
+    };
+    auto place = [&](Image& map, const Image& tile, long column, long row, long rows, bool over) {
+        if (set.isometric)
+            blitOver(map, tile, (int)((column - row + rows - 1) * w / 2), (int)((column + row) * h / 2));
+        else if (over)
+            blitOver(map, tile, (int)column * w, (int)row * h);
+        else
+            map.blit(tile, (int)column * w, (int)row * h);
+    };
     if (set.kind != TileKind::Corner) {
         const bool paths = set.kind == TileKind::Path;
         const long columns = (long)grid[0].size(), rows = (long)grid.size();
-        Image map(w * (int)columns, h * (int)rows, set.channels, set.depth);
+        Image map = newMap(columns, rows);
         const int layers = set.layered ? set.terrains - 1 : 1;
         for (int layer = 0; layer < layers; ++layer) {
             auto topAt = [&](long column, long row) {
@@ -937,7 +969,7 @@ Image renderMap(const TileSet& set, const std::vector<std::string>& grid, int fr
                 for (long column = 0; column < columns; ++column) {
                     const int variant = variantAt((size_t)column, (size_t)row);
                     if (set.layered && layer == 0)
-                        map.blit(set.image(BLOB_EMPTY, variant, frame), (int)column * w, (int)row * h);
+                        place(map, set.image(BLOB_EMPTY, variant, frame), column, row, rows, false);
                     int id = BLOB_EMPTY;
                     if (topAt(column, row)) {
                         id = (topAt(column, row - 1) ? BLOB_N : 0) | (topAt(column + 1, row - 1) ? BLOB_NE : 0) |
@@ -949,10 +981,7 @@ Image renderMap(const TileSet& set, const std::vector<std::string>& grid, int fr
                     } else if (set.layered) {
                         continue;
                     }
-                    if (set.layered)
-                        blitOver(map, set.image(id, variant, frame), (int)column * w, (int)row * h);
-                    else
-                        map.blit(set.image(id, variant, frame), (int)column * w, (int)row * h);
+                    place(map, set.image(id, variant, frame), column, row, rows, set.layered);
                 }
             }
         }
@@ -960,7 +989,7 @@ Image renderMap(const TileSet& set, const std::vector<std::string>& grid, int fr
     }
 
     const size_t columns = grid[0].size() - 1, rows = grid.size() - 1;
-    Image map(w * (int)columns, h * (int)rows, set.channels, set.depth);
+    Image map = newMap((long)columns, (long)rows);
     auto crossing = [&](int64_t column, int64_t row, uint32_t orientation) {
         return set.crossings > 1 ? (int)(positionHash(column, row, orientation) % (uint32_t)set.crossings) : 0;
     };
@@ -976,7 +1005,8 @@ Image renderMap(const TileSet& set, const std::vector<std::string>& grid, int fr
             const int choices[4] = {crossing(c, r, 1), crossing(c + 1, r, 2), crossing(c, r + 1, 1), crossing(c, r, 2)};
             for (int e = 0; e < 4; ++e)
                 tile.edges[e] = tile.corners[EDGE_ENDS[e][0]] != tile.corners[EDGE_ENDS[e][1]] ? choices[e] : 0;
-            map.blit(set.image(set.cornerId(tile), variantAt(column, row), frame), (int)column * w, (int)row * h);
+            place(map, set.image(set.cornerId(tile), variantAt(column, row), frame), (long)column, (long)row, (long)rows,
+                  false);
         }
     }
     return map;

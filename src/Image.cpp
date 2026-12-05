@@ -6,6 +6,7 @@
 #include "Image.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <fstream>
 #include <stdexcept>
@@ -41,6 +42,42 @@ void Image::blit(const Image& src, int srcX, int srcY, int w, int h, int x, int 
     size_t rowBytes = (size_t)w * bytesPerPixel();
     for (int row = 0; row < h; ++row)
         std::memcpy(at(x, y + row), src.at(srcX, srcY + row), rowBytes);
+}
+
+
+Image isometricImage(const Image& square, int columns, int rows, int isoWidth) {
+    if (columns < 1 || rows < 1 || square.width % columns != 0 || square.height % rows != 0 ||
+        square.width / columns != square.height / rows)
+        throw std::invalid_argument("isometricImage: the image must be a grid of square tiles");
+    if (isoWidth < 4 || isoWidth % 4 != 0)
+        throw std::invalid_argument("isometricImage: the width of an isometric tile must be a multiple of 4");
+    const int size = square.width / columns, halfWidth = isoWidth / 2, halfHeight = isoWidth / 4;
+    const int channels = square.channels == 1 || square.channels == 3 ? square.channels + 1 : square.channels;
+    const Image source = convertImage(square, channels, square.depth);
+    Image out((columns + rows) * halfWidth, (columns + rows) * halfHeight, channels, square.depth);
+    const double maxValue = out.maxValue();
+    for (int y = 0; y < out.height; ++y) {
+        for (int x = 0; x < out.width; ++x) {
+            // Ground position of the pixel centre, in tiles: x = (u - v) * halfWidth + rows * halfWidth
+            const double a = (x + 0.5 - rows * halfWidth) / halfWidth, b = (y + 0.5) / halfHeight;
+            const double u = 0.5 * (a + b), v = 0.5 * (b - a);
+            if (u < 0.0 || v < 0.0 || u >= columns || v >= rows)
+                continue;
+            // Bilinear sample from the tile the point lies in, never from its neighbours
+            const int tileX = (int)u, tileY = (int)v;
+            const double sx = std::clamp((u - tileX) * size - 0.5, 0.0, size - 1.0);
+            const double sy = std::clamp((v - tileY) * size - 0.5, 0.0, size - 1.0);
+            const int x0 = (int)sx, y0 = (int)sy, x1 = std::min(x0 + 1, size - 1), y1 = std::min(y0 + 1, size - 1);
+            const double fx = sx - x0, fy = sy - y0;
+            const int ox = tileX * size, oy = tileY * size;
+            for (int c = 0; c < channels; ++c) {
+                const double value = (1 - fy) * ((1 - fx) * source.sample(ox + x0, oy + y0, c) + fx * source.sample(ox + x1, oy + y0, c)) +
+                                     fy * ((1 - fx) * source.sample(ox + x0, oy + y1, c) + fx * source.sample(ox + x1, oy + y1, c));
+                out.setSample(x, y, c, (unsigned)std::lround(std::clamp(value, 0.0, maxValue)));
+            }
+        }
+    }
+    return out;
 }
 
 

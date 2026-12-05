@@ -43,6 +43,10 @@ void printUsage(std::ostream& out) {
            "                           rpgmaker-xp: RPG Maker XP autotile\n"
            "                           paths: 16 path tiles that join their side neighbours\n"
            "                             (roads, rivers), after the plain bottom texture\n"
+           "      --isometric          make 2:1 diamond tiles for isometric maps from the (square)\n"
+           "                           tiles, as the ground looks in an isometric view\n"
+           "      --iso-width <px>     width of the diamonds, a multiple of 4 (default: the tile\n"
+           "                           size rounded down to one); implies --isometric\n"
            "      --variants <n>       generate n versions of every tile into the same sheet,\n"
            "                           side by side; a map can mix them to hide repetition\n"
            "      --count <n>          generate n sheets with consecutive seeds, written as\n"
@@ -235,10 +239,10 @@ CliOptions parseCommandLine(int argc, const char* const argv[]) {
             (name == "help" ? options.help : options.version) = true;
             continue;
         }
-        if (name == "split" || name == "mask") {
+        if (name == "split" || name == "mask" || name == "isometric") {
             if (inlineValue)
                 throw UsageError("--" + name + " does not take a value");
-            (name == "split" ? options.split : options.mask) = true;
+            (name == "split" ? options.split : name == "mask" ? options.mask : options.isometric) = true;
             continue;
         }
 
@@ -286,6 +290,14 @@ CliOptions parseCommandLine(int argc, const char* const argv[]) {
             if (!(in >> colors) || !(in >> std::ws).eof() || colors < 2 || colors > 256)
                 throw UsageError("--colors needs a whole number from 2 to 256, not \"" + text + "\"");
             options.colors = colors;
+        } else if (name == "iso-width") {
+            std::string text = value();
+            std::istringstream in(text);
+            int width;
+            if (!(in >> width) || !(in >> std::ws).eof() || width < 4 || width % 4 != 0)
+                throw UsageError("--iso-width needs a multiple of 4, not \"" + text + "\"");
+            options.isoWidth = width;
+            options.isometric = true;
         } else if (name == "palette") {
             options.palette = value();
         } else if (name == "map") {

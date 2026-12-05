@@ -73,6 +73,8 @@ struct CliOptions {
     std::map<int, uint64_t> tileSeeds; ///< --tile-seed: seeds of single tiles by id
     fs::path palette;   ///< palette to snap the colours to
     int colors = 0;     ///< colours of a palette made from the sheet; 0 = none
+    bool isometric = false; ///< project the tiles to isometric diamonds
+    int isoWidth = 0;       ///< width of the diamonds; 0 = from the tile size
     fs::path topHeight;
     fs::path bottomHeight;
     std::vector<fs::path> heights; ///< height maps given with --heights, one per terrain

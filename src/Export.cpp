@@ -187,6 +187,9 @@ std::string tiledTileset(const TileSet& set, Layout layout, const ExportInfo& in
                                    std::to_string(info.padding) + "\""
                              : std::string())
         << ">\n"
+        << (set.isometric ? " <grid orientation=\"isometric\" width=\"" + std::to_string(set.tileWidth) + "\" height=\"" +
+                                std::to_string(set.tileHeight) + "\"/>\n"
+                          : std::string())
         << " <image source=\"" << xmlEscape(info.image) << "\" width=\"" << info.imageWidth << "\" height=\""
         << info.imageHeight << "\"/>\n";
 
@@ -285,7 +288,10 @@ std::string godotTileset(const TileSet& set, Layout layout, const ExportInfo& in
             // Godot only compares the centre of the cells being painted, which always use the
             // plain tiles, so the centre of a transition tile is its main texture
             const CornerTile c = set.cornerTile(cell.id);
-            const char* names[4] = {"top_left_corner", "top_right_corner", "bottom_left_corner", "bottom_right_corner"};
+            // Isometric diamonds have the square's top-left corner at the top, and so on round
+            const char* squareNames[4] = {"top_left_corner", "top_right_corner", "bottom_left_corner", "bottom_right_corner"};
+            const char* diamondNames[4] = {"top_corner", "right_corner", "left_corner", "bottom_corner"};
+            const char* const* names = set.isometric ? diamondNames : squareNames;
             out << tile << "terrain_set = 0\n" << tile << "terrain = " << godotTerrain(centreTerrain(c, n)) << "\n";
             for (int i = 0; i < 4; ++i)
                 out << tile << "terrains_peering_bit/" << names[i] << " = " << godotTerrain(c.corners[i]) << "\n";
@@ -293,8 +299,11 @@ std::string godotTileset(const TileSet& set, Layout layout, const ExportInfo& in
             // Each texture drawn over the one below is a terrain; neighbours without it are left empty
             const int terrain = godotTerrain(set.blobTerrain(cell.id));
             const int mask = cell.id % BLOB_LAYER_STRIDE;
-            const char* names[8] = {"top_side", "top_right_corner", "right_side", "bottom_right_corner",
-                                    "bottom_side", "bottom_left_corner", "left_side", "top_left_corner"};
+            const char* squareNames[8] = {"top_side", "top_right_corner", "right_side", "bottom_right_corner",
+                                          "bottom_side", "bottom_left_corner", "left_side", "top_left_corner"};
+            const char* diamondNames[8] = {"top_right_side", "right_corner", "bottom_right_side", "bottom_corner",
+                                           "bottom_left_side", "left_corner", "top_left_side", "top_corner"};
+            const char* const* names = set.isometric ? diamondNames : squareNames;
             out << tile << "terrain_set = 0\n" << tile << "terrain = " << terrain << "\n";
             for (int i = 0; i < 8; ++i)
                 if ((mask >> i) & 1)
@@ -310,6 +319,7 @@ std::string godotTileset(const TileSet& set, Layout layout, const ExportInfo& in
         return c.str();
     };
     out << "\n[resource]\n"
+        << (set.isometric ? "tile_shape = 1\n" : "")
         << "tile_size = Vector2i(" << set.tileWidth << ", " << set.tileHeight << ")\n"
         << "terrain_set_0/mode = " << (corner ? 1 : set.kind == TileKind::Path ? 2 : 0) << "\n";
     for (int t = n - 1; t >= (corner ? 0 : 1); --t) {
@@ -433,6 +443,7 @@ std::string sheetJson(const TileSet& set, Layout layout, const ExportInfo& info)
         << "  \"layout\": " << jsonString(layoutInfo(layout).name) << ",\n"
         << "  \"kind\": " << jsonString(tileKindName(set.kind)) << ",\n"
         << "  \"layered\": " << (set.layered ? "true" : "false") << ",\n"
+        << "  \"projection\": " << jsonString(set.isometric ? "isometric" : "square") << ",\n"
         << "  \"terrains\": [";
     for (int t = 0; t < set.terrains; ++t)
         out << (t ? ", " : "") << jsonString(info.terrainName(t));

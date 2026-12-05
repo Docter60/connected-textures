@@ -1650,6 +1650,65 @@ void testShaders() {
 }
 
 
+void testIsometric() {
+    // A single tile: a 2:1 diamond, opaque inside and clear outside
+    Image grey = solidImage(16, 16, {200});
+    Image diamond = isometricImage(grey, 1, 1, 16);
+    CHECK(diamond.width == 16 && diamond.height == 8 && diamond.channels == 2);
+    int opaque = 0;
+    for (int y = 0; y < 8; ++y)
+        for (int x = 0; x < 16; ++x)
+            opaque += diamond.at(x, y)[1] == 255 ? 1 : 0;
+    CHECK(opaque == 16 * 8 / 2 && diamond.at(8, 4)[1] == 255 && diamond.at(0, 0)[1] == 0 && diamond.at(15, 7)[1] == 0);
+    CHECK(throws<std::invalid_argument>([&] { isometricImage(grey, 1, 1, 18); }));
+    CHECK(throws<std::invalid_argument>([&] { isometricImage(solidImage(16, 8, {1}), 1, 1, 16); }));
+
+    // A map of diamond tiles is exactly the projected square map: the diamonds fit together
+    const int size = 32;
+    Image white = solidImage(size, size, {255}), black = solidImage(size, size, {0});
+    for (int y = 0; y < size; ++y)
+        for (int x = 0; x < size; ++x)
+            white.at(x, y)[0] = (unsigned char)(150 + 3 * x - y); // some texture, to catch any shift
+    for (TileKind kind : {TileKind::Corner, TileKind::Blob}) {
+        TileSetOptions options;
+        options.params = makeParams(size, size);
+        options.kind = kind;
+        options.variants = 2;
+        const TileSet square = generateTileSet(white, black, options);
+        options.isometric = true;
+        const TileSet iso = generateTileSet(white, black, options);
+        CHECK(iso.isometric && iso.tileWidth == 32 && iso.tileHeight == 16 && iso.squareSize == 32 && iso.channels == 2);
+        const std::vector<std::string> grid = randomGrid(7, 5, 2, 3);
+        const int columns = kind == TileKind::Corner ? 6 : 7, rows = kind == TileKind::Corner ? 4 : 5;
+        const Image expected = isometricImage(renderMap(square, grid), columns, rows, 32);
+        CHECK_MSG(renderMap(iso, grid).pixels == expected.pixels, tileKindName(kind));
+        CHECK(iso.layerImage(iso.ids[1], 0, MASK_LAYER).width == 32);
+    }
+
+    // Engines learn the shape: Godot's isometric tiles with diamond corners, Tiled's isometric grid
+    TileSetOptions options;
+    options.params = makeParams(size, size);
+    options.isometric = true;
+    options.isoWidth = 24;
+    const TileSet iso = generateTileSet(white, black, options);
+    CHECK(iso.tileWidth == 24 && iso.tileHeight == 12);
+    ExportInfo info;
+    info.image = "iso.png";
+    const std::string tres = godotTileset(iso, Layout::Dual, info);
+    CHECK(tres.find("tile_shape = 1\ntile_size = Vector2i(24, 12)") != std::string::npos);
+    // Tile 1 (the top-left corner is the top texture) has its top corner in terrain 0 (the top)
+    CHECK(tres.find("1:0/0/terrains_peering_bit/top_corner = 0\n1:0/0/terrains_peering_bit/right_corner = 1") != std::string::npos);
+    CHECK(tiledTileset(iso, Layout::Dual, info).find("<grid orientation=\"isometric\" width=\"24\" height=\"12\"/>") != std::string::npos);
+    CHECK(sheetJson(iso, Layout::Dual, info).find("\"projection\": \"isometric\"") != std::string::npos);
+    options.kind = TileKind::Blob;
+    const TileSet isoBlob = generateTileSet(white, black, options);
+    CHECK(godotTileset(isoBlob, Layout::Blob, info).find("terrains_peering_bit/top_right_side") != std::string::npos);
+
+    options.isoWidth = 22;
+    CHECK(throws<std::invalid_argument>([&] { generateTileSet(white, black, options); }));
+}
+
+
 void testRenderedMapIsSeamless() {
     const int size = 32;
     Image white = solidImage(size, size, {255}), black = solidImage(size, size, {0});
@@ -2038,6 +2097,7 @@ int main() {
         {"tile seeds", testTileSeeds},
         {"palettes", testPalettes},
         {"shaders", testShaders},
+        {"isometric", testIsometric},
         {"image round trip", testImageRoundTrip},
         {"png formats", testPngFormats},
         {"convert image", testConvertImage},

@@ -156,6 +156,12 @@ struct TileSetOptions {
      * it while the rest change. Crossings do not depend on seeds, so the tiles still join.
      */
     std::map<int, uint64_t> tileSeeds;
+    /**
+     * Isometric tiles: every finished tile (square) is projected onto a 2:1 diamond, isoWidth
+     * wide (see isometricImage); 0 = the tile width rounded down to a multiple of 4
+     */
+    bool isometric = false;
+    int isoWidth = 0;
 };
 
 
@@ -191,8 +197,10 @@ public:
     bool layered = false;    ///< blob tiles of each terrain over transparency
     int variants = 1;
     int frames = 1;
-    int tileWidth = 0;
+    int tileWidth = 0;       ///< of the tile images (isometric: the diamonds)
     int tileHeight = 0;
+    bool isometric = false;  ///< tiles are diamonds (their weights stay square)
+    int squareSize = 0;      ///< isometric: the size of the square tiles they were made from
     int channels = 0;
     int depth = 8;
     /** The tile ids in every variant */

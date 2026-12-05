@@ -214,6 +214,10 @@ if(BUILD_TESTING)
              COMMAND ct ${CT_TEST_TERRAINS} -o ${CT_TEST_OUT}/shaders.png --godot ${CT_TEST_OUT}/shaders.tres
                      --godot-shader ${CT_TEST_OUT}/shaders.gdshader --gm-shader ${CT_TEST_OUT}/shd_terrain
                      --glsl ${CT_TEST_OUT}/shaders.frag)
+    add_test(NAME cli_isometric
+             COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/iso.png --isometric --layout blob --preview ${CT_TEST_OUT}/iso_preview.png
+                     --godot ${CT_TEST_OUT}/iso.tres --tiled ${CT_TEST_OUT}/iso.tsx)
+    add_test(NAME cli_rejects_isometric_gamemaker COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/x.png --isometric --layout gamemaker)
     add_test(NAME cli_rejects_gdscript_for_blob
              COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/x.png --layout blob --gdscript ${CT_TEST_OUT}/x.gd)
     add_test(NAME cli_terrains
@@ -235,6 +239,6 @@ if(BUILD_TESTING)
     add_test(NAME cli_rejects_bad_setting COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/x.png --seam 1.5)
     set_tests_properties(cli_rejects_missing_image cli_rejects_unknown_option cli_rejects_bad_setting
                      cli_rejects_variants_for_legacy cli_rejects_variants_for_gamemaker
-                     cli_rejects_gdscript_for_blob cli_rejects_palette_and_colors cli_rejects_terrains_for_legacy cli_rejects_crossings_for_blob
+                     cli_rejects_gdscript_for_blob cli_rejects_palette_and_colors cli_rejects_isometric_gamemaker cli_rejects_terrains_for_legacy cli_rejects_crossings_for_blob
                          PROPERTIES WILL_FAIL TRUE)
 endif()

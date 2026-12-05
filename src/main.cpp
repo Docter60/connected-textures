@@ -372,6 +372,17 @@ int run(int argc, char* argv[]) {
     if (settings.padding > 0 && (options.layout == ct::Layout::RpgMaker || options.layout == ct::Layout::RpgMakerXp))
         throw ct::UsageError("RPG Maker autotiles cannot have padding");
     const bool shaders = !options.godotShader.empty() || !options.gmShader.empty() || !options.glsl.empty();
+    if (options.isometric) {
+        if (width != height)
+            throw ct::UsageError("--isometric needs square tiles");
+        if (layout.layout == ct::Layout::GameMaker || layout.layout == ct::Layout::GameMaker16 || rpgMaker)
+            throw ct::UsageError("GameMaker and RPG Maker tile sets are square; use --isometric with dual, legacy, "
+                                 "blob or paths");
+        if (!options.gameMaker.empty() || !options.gml.empty() || !options.gml1.empty() || !options.gdscript.empty() ||
+            shaders)
+            throw ct::UsageError("--isometric works with --tiled, --godot and --json; the scripts and shaders are for "
+                                 "square tiles");
+    }
     if (shaders) {
         if (options.layout == ct::Layout::RpgMaker || options.layout == ct::Layout::RpgMakerXp)
             throw ct::UsageError("RPG Maker layouts are drawn by RPG Maker itself, not by shaders");
@@ -409,6 +420,8 @@ int run(int argc, char* argv[]) {
         generation.decoration.edgeTexture = decorationTextures[0];
         generation.decoration.cliffTexture = decorationTextures[1];
         generation.tileSeeds = options.tileSeeds;
+        generation.isometric = options.isometric;
+        generation.isoWidth = options.isoWidth;
         const ct::TileSet set = ct::generateTileSet(inputs, generation);
 
         const fs::path output = withSuffix(options.output, sheet, options.count);

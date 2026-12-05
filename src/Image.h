@@ -84,6 +84,20 @@ Image convertImage(const Image& image, int channels, int depth);
 
 
 /**
+ * Projects a grid of square tiles onto the ground of an isometric view: each tile becomes a 2:1
+ * diamond, isoWidth wide and isoWidth / 2 high, its top-left corner at the top, its top-right
+ * corner at the right. Columns run down to the right and rows down to the left, as in Tiled's and
+ * Godot's isometric maps. A pixel belongs to the diamond its centre lies in, so with isoWidth a
+ * multiple of 4 neighbouring diamonds fit together without gaps or overlaps. Adds an alpha
+ * channel for the space around the diamonds.
+ *
+ * @param square columns x rows square tiles
+ * @throws std::invalid_argument if the tiles are not square or isoWidth is not a multiple of 4
+ */
+Image isometricImage(const Image& square, int columns, int rows, int isoWidth);
+
+
+/**
  * Width, height, channel count and bit depth of an image file, without decoding its pixels
  */
 struct ImageInfo {
