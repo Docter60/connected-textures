@@ -5,7 +5,9 @@
  */
 #include "CTFactory.h"
 
-#include <iostream>
+#include <algorithm>
+#include <stdexcept>
+#include <string>
 #include <thread>
 
 #define STB_IMAGE_IMPLEMENTATION
@@ -36,34 +38,41 @@ static WGSettings getWGS(const CTSettings& props, int width, int height, bool is
     return wgs;
 }
 
-CTFactory::CTFactory(const fs::path& topImagePath, const fs::path& bottomImagePath, const fs::path& outImagePath, const CTSettings& props) : props(props) {
-    
-    topImage.pixels = stbi_load(topImagePath.string().c_str(), &topImage.x, &topImage.y, &topImage.c, 0);
-    bottomImage.pixels = stbi_load(bottomImagePath.string().c_str(), &bottomImage.x, &bottomImage.y, &bottomImage.c, 0);
-
-    // Check if top image could be loaded
-    if (topImage.pixels == nullptr) {
-        std::cerr << "Could not load top image" << std::endl;
-        return;
+/**
+ * Loads an image, throwing if it cannot be read
+ */
+static ImageData loadImage(const fs::path& path, const char* name) {
+    ImageData im;
+    unsigned char* pixels = stbi_load(path.string().c_str(), &im.x, &im.y, &im.c, 0);
+    if (pixels == nullptr) {
+        throw std::runtime_error(std::string("Could not load ") + name + " image " + path.string() + ": " + stbi_failure_reason());
     }
+    im.pixels.assign(pixels, pixels + (size_t)im.x * im.y * im.c);
+    stbi_image_free(pixels);
+    return im;
+}
 
-    // Check if bottom image could be loaded
-    if (bottomImage.pixels == nullptr) {
-        std::cerr << "Could not load bottom image" << std::endl;
-        return;
-    }
+CTFactory::CTFactory(const fs::path& topImagePath, const fs::path& bottomImagePath, const CTSettings& props) : props(props) {
+    topImage = loadImage(topImagePath, "top");
+    bottomImage = loadImage(bottomImagePath, "bottom");
 
     // Check if images have same dimensions
     if (topImage.x != bottomImage.x || topImage.y != bottomImage.y) {
-        std::cerr << "Top and bottom images do not share the same dimensions" << std::endl;
-        return;
+        throw std::runtime_error("Top and bottom images do not share the same dimensions");
     }
 
+    // The seam has to fall inside the tile, or the transition tiles are just copies of one image
+    int tileSize = std::min(topImage.x, topImage.y);
+    if (props.seamHeight <= 0.0f || props.seamHeight >= tileSize) {
+        throw std::runtime_error("seamHeight (" + std::to_string(props.seamHeight) + ") must be between 0 and the tile size (" + std::to_string(tileSize) + ")");
+    }
+}
 
+void CTFactory::generate(const fs::path& outImagePath) {
     outImage.x = topImage.x * OUTPUT_TILE_WIDTH;
     outImage.y = topImage.y * OUTPUT_TILE_HEIGHT;
-    outImage.c = (topImage.c < bottomImage.c) ? topImage.c : bottomImage.c;
-    outImage.pixels = new unsigned char[outImage.x * outImage.y * outImage.c]();
+    outImage.c = std::min(topImage.c, bottomImage.c);
+    outImage.pixels.assign((size_t)outImage.x * outImage.y * outImage.c, 0);
 
     std::thread ne_thread(&CTFactory::generateNETile, this);
     std::thread nw_thread(&CTFactory::generateNWTile, this);
@@ -93,26 +102,15 @@ CTFactory::CTFactory(const fs::path& topImagePath, const fs::path& bottomImagePa
     se_inv_thread.join();
     sw_inv_thread.join();
 
-    stbi_write_png(outImagePath.string().c_str(), outImage.x, outImage.y, outImage.c, outImage.pixels, 0);
-}
-
-CTFactory::~CTFactory() {
-    if (topImage.pixels != nullptr)
-        stbi_image_free(topImage.pixels);
-    topImage.pixels = nullptr;
-    if (bottomImage.pixels != nullptr)
-        stbi_image_free(bottomImage.pixels);
-    bottomImage.pixels = nullptr;
-    if (outImage.pixels != nullptr) {
-        delete[] outImage.pixels;
-        outImage.pixels = nullptr;
+    if (!stbi_write_png(outImagePath.string().c_str(), outImage.x, outImage.y, outImage.c, outImage.pixels.data(), 0)) {
+        throw std::runtime_error("Could not write output image " + outImagePath.string());
     }
 }
 
 void CTFactory::applyTileBlend(const WalkingGradient& g, int xOffset, int yOffset, bool inverse) {
     const ImageData& tData = !inverse ? topImage : bottomImage;
     const ImageData& bData = !inverse ? bottomImage : topImage;
-    unsigned char* o_im = outImage.pixels;
+    unsigned char* o_im = outImage.pixels.data();
 
     for (int y = 0; y < tData.y; ++y) {
         int yOut = yOffset + y;
@@ -124,7 +122,7 @@ void CTFactory::applyTileBlend(const WalkingGradient& g, int xOffset, int yOffse
             float r = g.getValue(x, y);
             float ir = 1.f - r;
             for (int c = 0; c < outImage.c; ++c) {
-                o_im[outInd + c] = (unsigned char)(ir * (float)tData.pixels[t_inInd + c] + r * (float)bData.pixels[b_inInd + c]);
+                o_im[outInd + c] = (unsigned char)(ir * (float)tData.pixels[t_inInd + c] + r * (float)bData.pixels[b_inInd + c] + 0.5f);
             }
         }
     }
@@ -132,8 +130,8 @@ void CTFactory::applyTileBlend(const WalkingGradient& g, int xOffset, int yOffse
 
 void CTFactory::applyBaseTile(bool useTopImage, int xOffset, int yOffset) {
     const ImageData& im = useTopImage ? topImage : bottomImage;
-    unsigned char* t_im = im.pixels;
-    unsigned char *o_im = outImage.pixels;
+    const unsigned char* t_im = im.pixels.data();
+    unsigned char *o_im = outImage.pixels.data();
     
     for (int y = 0; y < im.y; ++y) {
         int yOut = yOffset + y;
@@ -190,14 +188,14 @@ void CTFactory::generateSTile() {
 }
 
 void CTFactory::generateETile() {
-    WGSettings wgs = getWGS(props, topImage.x, topImage.y, false);
+    WGSettings wgs = getWGS(props, topImage.y, topImage.x, false);
     WalkingGradient wg(wgs);
     wg.transpose();
     applyTileBlend(wg, 2 * topImage.x, topImage.y);
 }
 
 void CTFactory::generateWTile() {
-    WGSettings wgs = getWGS(props, topImage.x, topImage.y, false);
+    WGSettings wgs = getWGS(props, topImage.y, topImage.x, false);
     WalkingGradient wg(wgs);
     wg.transpose();
     wg.flipX();

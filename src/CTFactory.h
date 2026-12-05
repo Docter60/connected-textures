@@ -6,6 +6,7 @@
 #pragma once
 
 #include <filesystem>
+#include <vector>
 
 class WalkingGradient;
 
@@ -18,14 +19,14 @@ namespace fs = std::filesystem;
  * Settings used to generate a connected texture
  */
 struct CTSettings {
-    int sampleCount;
-    float variance;
-    float steepness;
-    float seamHeight;
+    int sampleCount = 129;
+    float variance = 5.0f;
+    float steepness = 10.0f;
+    float seamHeight = 64.0f;
 };
 
 struct ImageData {
-    unsigned char* pixels = nullptr;
+    std::vector<unsigned char> pixels;
     int x = 0, y = 0, c = 0;
 };
 
@@ -33,30 +34,31 @@ struct ImageData {
 /**
  * Definition of the CTFactory class
  * 
- * description
+ * Generates a sheet of connected tile textures from two base textures
  */
 class CTFactory {
     public:
-        const unsigned char OUTPUT_TILE_WIDTH = 5;
-        const unsigned char OUTPUT_TILE_HEIGHT = 3;
+        static constexpr int OUTPUT_TILE_WIDTH = 5;
+        static constexpr int OUTPUT_TILE_HEIGHT = 3;
 
         /**
-         * CTFactory constructor
+         * Loads the two base images and validates them against the settings
          * 
          * @param topImagePath file path to top image
          * @param bottomImagePath file path to bottom image
-         * @param outImagePath file path to output image
          * @param props connected texture generation settings
+         * @throws std::runtime_error if an image cannot be loaded or the inputs are invalid
          */
-        CTFactory(const fs::path& topImagePath, const fs::path& bottomImagePath, const fs::path& outImagePath, const CTSettings& props);
+        CTFactory(const fs::path& topImagePath, const fs::path& bottomImagePath, const CTSettings& props);
 
 
         /**
-         * Default destructor
+         * Generates every connected tile and writes the sheet to outImagePath
          * 
-         * Cleans up pointer members
+         * @param outImagePath file path to output image
+         * @throws std::runtime_error if the output image cannot be written
          */
-        virtual ~CTFactory();
+        void generate(const fs::path& outImagePath);
     
     private:
         ImageData topImage, bottomImage, outImage;

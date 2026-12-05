@@ -4,9 +4,12 @@
  * Main file holding the entry main function for the connected textures program
  */
 #include <algorithm>
+#include <cctype>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <sstream>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 
@@ -19,8 +22,13 @@ namespace fs = std::filesystem;
 /**
  * Prints program usage information
  */
-static void printUsage() {
-    std::cout << "Usage:" << std::endl;
+static void printUsage(std::ostream& out) {
+    out << "Usage: ct -t <top-image> -b <bottom-image> -o <output-image> [-s <settings-file>]\n"
+           "\n"
+           "  -t <path>   top image (the texture inside the connected area)\n"
+           "  -b <path>   bottom image (the texture outside the connected area)\n"
+           "  -o <path>   output PNG to write the tile sheet to\n"
+           "  -s <path>   settings file (default: ./settings.txt, created if missing)\n";
 }
 
 
@@ -30,8 +38,7 @@ static void printUsage() {
  * @param settingsFilePath the path to store the settings file
  */
 static void createDefaultSettingsFile(const fs::path& settingsFilePath) {
-    std::ofstream outf;
-    outf.open(settingsFilePath);
+    std::ofstream outf(settingsFilePath);
     outf << "The parser only looks for lines with equal signs, so comments can exist." << std::endl;
     outf << "Spaces are allowed, but no new line whitespace." << std::endl;
     outf << std::endl;
@@ -46,7 +53,6 @@ static void createDefaultSettingsFile(const fs::path& settingsFilePath) {
     outf << std::endl;
     outf << "The amplification applied to the walking gradient algorithm" << std::endl;
     outf << "variance = 5" << std::endl;
-    outf.close();
 }
 
 /**
@@ -56,20 +62,116 @@ static void createDefaultSettingsFile(const fs::path& settingsFilePath) {
  * @param settings the unordered map to store settings in
  */
 static void parseSettingsFile(const fs::path& settingsFilePath, std::unordered_map<std::string, std::string>& settings) {
-    std::ifstream inf;
-    inf.open(settingsFilePath);
+    std::ifstream inf(settingsFilePath);
+    if (!inf) {
+        throw std::runtime_error("Could not read settings file " + settingsFilePath.string());
+    }
     std::string line;
     while(std::getline(inf, line)) {
-        line.erase(std::remove_if(line.begin(), line.end(), isspace), line.end());
-        int delimiterIndex = line.find('=');
-        std::string key, value;
-        if(line.find('=') != std::string::npos) {
-            key = line.substr(0, delimiterIndex);
-            value = line.substr(delimiterIndex + 1);
-            settings[key] = value;
+        line.erase(std::remove_if(line.begin(), line.end(), [](unsigned char ch) { return std::isspace(ch); }), line.end());
+        size_t delimiterIndex = line.find('=');
+        if(delimiterIndex != std::string::npos) {
+            settings[line.substr(0, delimiterIndex)] = line.substr(delimiterIndex + 1);
         }
     }
-    inf.close();
+}
+
+
+/**
+ * Parses a whole string as a number, throwing a readable error otherwise
+ */
+template <typename T>
+static T parseNumber(const std::string& key, const std::string& value) {
+    std::istringstream in(value);
+    T result;
+    if (!(in >> result) || !(in >> std::ws).eof()) {
+        throw std::runtime_error("Setting " + key + " has an invalid value: \"" + value + "\"");
+    }
+    return result;
+}
+
+
+/**
+ * Builds CTSettings from parsed key/value pairs, keeping defaults for missing keys
+ */
+static CTSettings loadSettings(const std::unordered_map<std::string, std::string>& settings) {
+    CTSettings cts;
+    auto it = settings.find("sampleCount");
+    if(it != settings.end())
+        cts.sampleCount = parseNumber<int>(it->first, it->second);
+    it = settings.find("seamHeight");
+    if(it != settings.end())
+        cts.seamHeight = parseNumber<float>(it->first, it->second);
+    it = settings.find("steepness");
+    if(it != settings.end())
+        cts.steepness = parseNumber<float>(it->first, it->second);
+    it = settings.find("variance");
+    if(it != settings.end())
+        cts.variance = parseNumber<float>(it->first, it->second);
+
+    if (cts.sampleCount < 3)
+        throw std::runtime_error("sampleCount must be at least 3");
+    if (!(cts.steepness > 0.0f))
+        throw std::runtime_error("steepness must be greater than 0");
+    if (!(cts.variance >= 0.0f))
+        throw std::runtime_error("variance must not be negative");
+    return cts;
+}
+
+
+static int run(int argc, char* args[]) {
+    dr::setopt(argc, args);
+
+    if (dr::hasopt("h") || dr::hasopt("-help")) {
+        printUsage(std::cout);
+        return 0;
+    }
+
+    // If required options weren't given, exit program
+    for (const char* flag : {"t", "b", "o"}) {
+        if (!dr::hasopt(flag) || dr::getopt(flag).empty()) {
+            std::cerr << "Missing required option -" << flag << "\n\n";
+            printUsage(std::cerr);
+            return 2;
+        }
+    }
+
+    fs::path topImagePath = dr::getopt("t");
+    fs::path bottomImagePath = dr::getopt("b");
+    fs::path outImagePath = dr::getopt("o");
+
+    // A bare file name has an empty parent path, meaning the current directory
+    fs::path outDir = outImagePath.parent_path();
+    if (!outDir.empty() && !fs::is_directory(outDir)) {
+        std::cerr << "Output directory " << outDir << " does not exist." << std::endl;
+        return 1;
+    }
+
+    fs::path settingsPath;
+    if (dr::hasopt("s")) {
+        settingsPath = dr::getopt("s");
+        // If optional settings file was specified but doesn't exist, exit program
+        if (!fs::exists(settingsPath)) {
+            std::cerr << "Could not find settings file " << settingsPath << std::endl;
+            return 1;
+        }
+    } else {
+        // If optional settings file wasn't specified, look for default settings file
+        settingsPath = fs::current_path() / "settings.txt";
+        // If default file doesn't exist, make one
+        if (!fs::exists(settingsPath))
+            createDefaultSettingsFile(settingsPath);
+    }
+
+    // Load in settings from settings file
+    std::unordered_map<std::string, std::string> settings;
+    parseSettingsFile(settingsPath, settings);
+    CTSettings cts = loadSettings(settings);
+
+    // Start the connected textures factory
+    CTFactory ctf(topImagePath, bottomImagePath, cts);
+    ctf.generate(outImagePath);
+    return 0;
 }
 
 
@@ -77,101 +179,10 @@ static void parseSettingsFile(const fs::path& settingsFilePath, std::unordered_m
  * Main entry point of the program
  */
 int main(int argc, char* args[]) {
-    dr::setopt(argc, args);
-    // Check for correct number of options/arguments
-    int optCount = dr::getoptc();
-    if(optCount < 3) {
-        printUsage();
-        return 0;
+    try {
+        return run(argc, args);
+    } catch (const std::exception& e) {
+        std::cerr << "Error: " << e.what() << std::endl;
+        return 1;
     }
-
-    // Load in options/arguments
-    bool tFlag = false, bFlag = false, oFlag = false;
-    fs::path topImagePath;
-    fs::path bottomImagePath;
-    fs::path outImagePath;
-    fs::path settingsPath;
-
-    // Get top image path
-    if (dr::hasopt("t")) {
-        topImagePath = fs::path(dr::getopt("t"));
-        tFlag = true;
-    }
-
-    // Get bottom image path
-    if (dr::hasopt("b")) {
-        bottomImagePath = fs::path(dr::getopt("b"));
-        bFlag = true;
-    }
-
-    // Get output image path
-    if (dr::hasopt("o")) {
-        outImagePath = fs::path(dr::getopt("o"));
-        if (!fs::is_directory(outImagePath.parent_path())) {
-            std::cerr << "Path to " << outImagePath << " does not exist." << std::endl;
-            return 0;
-        }
-        oFlag = true;
-    }
-
-    // Get settings path
-    if (dr::hasopt("s")) {
-        settingsPath = fs::path(dr::getopt("s"));
-    }
-
-    // If required options weren't loaded, exit program
-    if(!tFlag || !bFlag || !oFlag) {
-        std::cerr << "Program requires top, bottom, and output image location" << std::endl;
-        printUsage();
-        return 0;
-    }
-
-    // If optional settings file wasn't specified, look for default settings file
-    if(settingsPath == fs::path()) {
-        settingsPath = fs::current_path() / "settings.txt";
-        // If default file doesn't exist, make one
-        if(!fs::exists(settingsPath))
-            createDefaultSettingsFile(settingsPath);
-    } else {
-        // If optional settings file was specified but doesn't exist, exit program
-        if(!fs::exists(settingsPath)) {
-            std::cerr << "Could not find settings file." << std::endl;
-            return 0;
-        }
-    }
-
-    // Load in settings from settings file
-    std::unordered_map<std::string, std::string> settings;
-    parseSettingsFile(settingsPath, settings);
-
-    // Load settings into CTSettings object, default if no property found in file
-    CTSettings cts = CTSettings();
-    auto it = settings.find("sampleCount");
-    if(it != settings.end()) {
-        cts.sampleCount = std::stoi(it->second);
-    } else {
-        cts.sampleCount = 129;
-    }
-    it = settings.find("seamHeight");
-    if(it != settings.end()) {
-        cts.seamHeight = std::stof(it->second);
-    } else {
-        cts.seamHeight = 64.0f;
-    }
-    it = settings.find("steepness");
-    if(it != settings.end()) {
-        cts.steepness = std::stof(it->second);
-    } else {
-        cts.steepness = 10.0f;
-    }
-    it = settings.find("variance");
-    if(it != settings.end()) {
-        cts.variance = std::stof(it->second);
-    } else {
-        cts.variance = 5.0f;
-    }
-    
-    // Start the connected textures factory
-    CTFactory ctf(topImagePath, bottomImagePath, outImagePath, cts);
-    return 0;
 }

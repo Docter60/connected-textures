@@ -5,6 +5,8 @@
  */
 #pragma once
 
+#include <vector>
+
 
 /**
  * Definition of the WGSettings struct
@@ -31,17 +33,12 @@ class WalkingGradient {
          * 
          * @param wgs walking gradient settings
          */
-        WalkingGradient(const WGSettings& wgs);
-
-
-        /**
-         * Default destructor
-         * 
-         * Cleans up data member
-         */
-        virtual ~WalkingGradient();
+        explicit WalkingGradient(const WGSettings& wgs);
 
         float getValue(int x, int y) const;
+
+        int getWidth() const { return width; }
+        int getHeight() const { return height; }
 
 
         /**
@@ -65,7 +62,7 @@ class WalkingGradient {
 
 
         /**
-         * Transposes gradient like a 2D matrix
+         * Transposes gradient like a 2D matrix (width and height are swapped)
          */
         void transpose();
 
@@ -78,6 +75,6 @@ class WalkingGradient {
         void debug() const;
 
     private:
-        float *data;
+        std::vector<float> data;
         int width, height;
 };

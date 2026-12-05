@@ -49,7 +49,7 @@ The executable is written to `build/` (`build/Release/` with Visual Studio).
 1. Configure settings in settings file
 2. Run the program on the command line:
 ```
-./ct -t top-img-path -b bottom-img-path -o output-img-path [-t settings-path]
+./ct -t top-img-path -b bottom-img-path -o output-img-path [-s settings-path]
 ```
 <br /><br /><br />
 
