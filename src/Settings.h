@@ -67,6 +67,8 @@ struct Settings {
     Length cliff{0.0, false};
     double cliffShade = 0.5;
     double follow = 0.0; ///< how strongly seams follow the textures' cracks (corner tiles)
+    int patches = 0;     ///< patches of a neighbouring terrain in plain tile variants
+    Length patchSize{0.3, false};
 };
 
 

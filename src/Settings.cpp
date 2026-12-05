@@ -113,7 +113,8 @@ bool isSettingKey(const std::string& key) {
     static const char* keys[] = {"seam", "blend", "roughness", "samples", "curve", "waves", "scale", "octaves",
                                  "diagonals", "colorspace", "height", "dither", "crossings", "crossing-spread",
                                  "frames", "tide", "framerate", "flow", "padding", "edge-width", "edge-offset",
-                                 "edge-softness", "edge-color", "shade-width", "shade", "cliff", "cliff-shade", "follow",
+                                 "edge-softness", "edge-color", "shade-width", "shade", "cliff", "cliff-shade", "follow", "patches",
+                                 "patch-size",
                                  "seamHeight", "steepness", "variance", "sampleCount"};
     return std::find(std::begin(keys), std::end(keys), key) != std::end(keys);
 }
@@ -213,6 +214,15 @@ void applySetting(Settings& settings, const std::string& key, const std::string&
         if (!(length.value >= 0.0))
             throw std::invalid_argument(key + " must not be negative");
         (key == "edge-width" ? settings.edgeWidth : key == "shade-width" ? settings.shadeWidth : settings.cliff) = length;
+    } else if (key == "patches") {
+        int patches = parseNumber<int>(key, value);
+        if (patches < 0 || patches > 8)
+            throw std::invalid_argument("patches must be between 0 and 8");
+        settings.patches = patches;
+    } else if (key == "patch-size") {
+        settings.patchSize = parseLength(key, value, false);
+        if (!(settings.patchSize.value > 0.0))
+            throw std::invalid_argument("patch-size must be above 0");
     } else if (key == "edge-offset") {
         settings.edgeOffset = parseLength(key, value, false);
     } else if (key == "edge-softness" || key == "shade" || key == "cliff-shade" || key == "follow") {
@@ -361,7 +371,12 @@ void writeSettingsFile(const Settings& settings, const fs::path& path) {
            "cliff-shade = " << formatNumber(settings.cliffShade) << "\n"
            "\n"
            "# How strongly seams follow the low parts (cracks, gaps) of the textures, 0-1 (corner tiles)\n"
-           "follow = " << formatNumber(settings.follow) << "\n";
+           "follow = " << formatNumber(settings.follow) << "\n"
+           "\n"
+           "# Patches of a neighbouring terrain in every variant but the first of the plain tiles,\n"
+           "# and their largest size\n"
+           "patches = " << settings.patches << "\n"
+           "patch-size = " << formatLength(settings.patchSize) << "\n";
     if (!out)
         throw std::runtime_error("Could not write settings file " + path.string());
 }
@@ -394,6 +409,8 @@ void applyTileSetSettings(const Settings& settings, int width, int height, TileS
     d.cliff = settings.cliff.fraction(tileSize);
     d.cliffShade = settings.cliffShade;
     options.follow = settings.follow;
+    options.patches = settings.patches;
+    options.patchSize = settings.patchSize.fraction(tileSize);
 }
 
 

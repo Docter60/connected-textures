@@ -14,6 +14,7 @@
 #include <functional>
 #include <iostream>
 #include <random>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -1416,6 +1417,76 @@ void testGuidedSeams() {
 }
 
 
+void testPatches() {
+    const int size = 48;
+    const Image white = solidImage(size, size, {255}), black = solidImage(size, size, {0});
+    for (TileKind kind : {TileKind::Corner, TileKind::Blob}) {
+        TileSetOptions options;
+        options.params = makeParams(size, size);
+        options.kind = kind;
+        options.variants = 3;
+        options.seed = 21;
+        const TileSet without = generateTileSet(white, black, options);
+        options.patches = 2;
+        const TileSet with = generateTileSet(white, black, options);
+
+        // Only the plain tiles' later variants change; their borders stay pure, so they still join
+        const int plainTop = kind == TileKind::Corner ? 15 : 255, plainBottom = kind == TileKind::Corner ? 0 : BLOB_EMPTY;
+        bool othersSame = true;
+        for (int id : with.ids)
+            for (int v = 0; v < 3; ++v)
+                if ((id != plainTop && id != plainBottom) || v == 0)
+                    othersSame = othersSame && with.image(id, v).pixels == without.image(id, v).pixels;
+        CHECK_MSG(othersSame, tileKindName(kind));
+        for (int id : {plainTop, plainBottom}) {
+            const unsigned char outside = id == plainTop ? 255 : 0;
+            for (int v = 1; v < 3; ++v) {
+                const Image& tile = with.image(id, v);
+                bool patched = false, pureBorder = true;
+                for (int y = 0; y < size; ++y) {
+                    for (int x = 0; x < size; ++x) {
+                        patched = patched || tile.at(x, y)[0] != outside;
+                        if (x < 2 || y < 2 || x >= size - 2 || y >= size - 2)
+                            pureBorder = pureBorder && tile.at(x, y)[0] == outside;
+                    }
+                }
+                CHECK_MSG(patched && pureBorder, tileKindName(kind) << " tile " << id << " variant " << v);
+                // The weights show the patches too
+                const Gradient& g = with.weights(id, v);
+                CHECK(*std::max_element(g.weights.begin(), g.weights.end()) !=
+                      *std::min_element(g.weights.begin(), g.weights.end()));
+            }
+        }
+    }
+
+    // Three terrains: patches of the terrain below, or above for the lowest
+    TileSetInputs inputs;
+    inputs.terrains = {black, solidImage(size, size, {128}), white};
+    TileSetOptions options;
+    options.params = makeParams(size, size);
+    options.variants = 2;
+    options.patches = 3;
+    const TileSet set = generateTileSet(inputs, options);
+    auto values = [&](int terrain) {
+        CornerTile tile;
+        for (int& c : tile.corners)
+            c = terrain;
+        std::set<int> seen;
+        const Image& image = set.image(set.cornerId(tile), 1);
+        for (size_t i = 0; i < image.pixels.size(); ++i)
+            seen.insert(image.pixels[i]);
+        return seen;
+    };
+    CHECK(values(0).count(128) && !values(0).count(255));
+    CHECK(values(1).count(0) && !values(1).count(255));
+    CHECK(values(2).count(128) && !values(2).count(0));
+
+    // Patches that cannot fit are refused
+    options.patchSize = 0.9;
+    CHECK(throws<std::invalid_argument>([&] { generateTileSet(inputs, options); }));
+}
+
+
 void testRenderedMapIsSeamless() {
     const int size = 32;
     Image white = solidImage(size, size, {255}), black = solidImage(size, size, {0});
@@ -1800,6 +1871,7 @@ int main() {
         {"paths", testPathTiles},
         {"decorations", testDecorations},
         {"guided seams", testGuidedSeams},
+        {"patches", testPatches},
         {"image round trip", testImageRoundTrip},
         {"png formats", testPngFormats},
         {"convert image", testConvertImage},

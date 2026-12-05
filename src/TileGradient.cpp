@@ -775,6 +775,52 @@ std::vector<std::string> validateParams(GradientParams& params) {
 }
 
 
+void addPatches(Gradient& g, const GradientParams& params, int count, double size, bool bottom, std::mt19937_64& rng) {
+    if (count <= 0 || size <= 0.0)
+        return;
+    const double margin = edgeMargin(params);
+    const double radius = size / 2.0;
+    // Room for the largest radius with its wobble, plus the blend, inside the margins
+    const double room = 1.0 - 2.0 * (margin + 1.3 * radius);
+    if (room < 0.0)
+        throw std::invalid_argument("patches of size " + std::to_string(size) + " do not fit inside the tiles; make "
+                                    "them smaller or lower the blend");
+    const int w = g.width, h = g.height;
+    const double cap = std::max(params.blend, params.reach);
+    std::uniform_real_distribution<double> unit(0.0, 1.0);
+    for (int k = 0; k < count; ++k) {
+        const Vec2 centre{margin + 1.3 * radius + room * unit(rng), margin + 1.3 * radius + room * unit(rng)};
+        const double r = radius * (0.6 + 0.4 * unit(rng));
+        // The outline wobbles by up to 30% with a few random harmonics
+        double amp[3], phase[3];
+        for (int i = 0; i < 3; ++i) {
+            amp[i] = 0.1 * unit(rng);
+            phase[i] = 2.0 * PI * unit(rng);
+        }
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                const double dx = (x + 0.5) / w - centre.x, dy = (y + 0.5) / h - centre.y;
+                const double angle = std::atan2(dy, dx);
+                double edge = r;
+                for (int i = 0; i < 3; ++i)
+                    edge += r * amp[i] * std::sin((i + 2) * angle + phase[i]);
+                // Approximately the distance to the outline: positive inside the patch
+                const double inside = edge - std::sqrt(dx * dx + dy * dy);
+                const size_t index = (size_t)y * w + x;
+                const double weight = params.blend > 0.0 ? std::clamp(0.5 + 0.5 * inside / params.blend, 0.0, 1.0)
+                                                         : (inside > 0.0 ? 1.0 : 0.0);
+                float& value = g.weights[index];
+                value = bottom ? std::max(value, (float)weight) : std::min(value, (float)(1.0 - weight));
+                if (!g.distance.empty()) {
+                    const float d = (float)std::clamp(inside, -cap, cap);
+                    g.distance[index] = bottom ? std::max(g.distance[index], d) : std::min(g.distance[index], -d);
+                }
+            }
+        }
+    }
+}
+
+
 Gradient generateGradient(unsigned mask, const GradientParams& params, std::mt19937_64& rng) {
     return generateGradient(uniformTile(mask, params.seam), params, rng);
 }

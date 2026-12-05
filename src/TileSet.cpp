@@ -53,6 +53,9 @@ std::mt19937_64 tileVariantRng(uint64_t seed, int id, int variant) {
 namespace {
 
 /** Random generator for one seam layer of a tile in sets beyond the original two-terrain ones */
+/** layerRng's layer for the patches of plain tiles */
+constexpr int PATCH_SALT = 1000;
+
 std::mt19937_64 layerRng(uint64_t seed, int id, int variant, int layer) {
     std::seed_seq seq{(uint32_t)seed, (uint32_t)(seed >> 32), (uint32_t)id, (uint32_t)variant, (uint32_t)layer,
                       0x6c617972u};
@@ -537,6 +540,13 @@ TileSet generateTileSet(const TileSetInputs& inputs, const TileSetOptions& optio
                                                : layerRng(options.seed, id, variant, t);
                 seams[t - 1] = generateGradient(spec, frameParams(params, frame), rng,
                                                 guides.empty() ? nullptr : &guides[frame][t - 1]);
+                // Plain tiles of terrain p get patches of the terrain below (or above, for the lowest)
+                const int p = tile.corners[0];
+                const bool plainTile = p == tile.corners[1] && p == tile.corners[2] && p == tile.corners[3];
+                if (plainTile && variant > 0 && options.patches > 0 && (p > 0 ? t == p : t == 1)) {
+                    std::mt19937_64 patchRng = layerRng(options.seed, id, variant, PATCH_SALT);
+                    addPatches(seams[t - 1], params, options.patches, options.patchSize, p > 0, patchRng);
+                }
                 shapeWeights(seams[t - 1], &heights[t], &heights[t - 1], options.weights);
             }
             std::vector<const Image*> stack;
@@ -566,6 +576,11 @@ TileSet generateTileSet(const TileSetInputs& inputs, const TileSetOptions& optio
         const int above = layer + 1;
         seams.resize(1);
         seams[0] = blobGradient(mask, &*quarterAt(layer, variant, frame), width, height);
+        const bool plainTop = mask == 255, plainBottom = mask == BLOB_EMPTY && !set.layered;
+        if ((plainTop || plainBottom) && variant > 0 && options.patches > 0) {
+            std::mt19937_64 patchRng = layerRng(options.seed, id, variant, PATCH_SALT);
+            addPatches(seams[0], params, options.patches, options.patchSize, plainTop, patchRng);
+        }
         shapeWeights(seams[0], &heights[above], &heights[above - 1], options.weights);
         if (set.layered && id == BLOB_EMPTY) {
             set.layers_[0][i] = textures[0];

@@ -153,6 +153,18 @@ struct Gradient {
 Gradient generateGradient(unsigned mask, const GradientParams& params, std::mt19937_64& rng);
 
 /**
+ * Adds irregular round patches of the other texture inside a tile, away from its edges, so plain
+ * tiles vary: patches of bottom texture (weight 1) if `bottom`, else of top texture. Updates the
+ * signed distances too, if the gradient has them.
+ *
+ * @param count number of patches
+ * @param size largest patch diameter, in tile lengths
+ * @throws std::invalid_argument if a patch of that size does not fit inside the margins
+ */
+void addPatches(Gradient& g, const GradientParams& params, int count, double size, bool bottom, std::mt19937_64& rng);
+
+
+/**
  * Where seams would rather run: a cost for every pixel of the tile (0 = cheap, 1 = dear), for
  * example the height of the textures, so seams follow their cracks and gaps and leave stones and
  * tufts whole

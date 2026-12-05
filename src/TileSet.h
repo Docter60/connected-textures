@@ -143,6 +143,13 @@ struct TileSetOptions {
      * both sides, from 0 (random) to 1, so stones and tufts are left whole. Uses the height maps.
      */
     double follow = 0.0;
+    /**
+     * Patches of a neighbouring terrain in every variant but the first of the plain tiles (dirt
+     * in grass, grass in dirt), so plain ground repeats less. Not in the plain lowest terrain of
+     * layered blob and path sets.
+     */
+    int patches = 0;
+    double patchSize = 0.3; ///< largest patch diameter, in tile lengths
 };
 
 
