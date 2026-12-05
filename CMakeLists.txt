@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(connected_textures LANGUAGES C CXX)
+project(connected_textures VERSION 1.0.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -10,8 +10,17 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 
 option(CT_SANITIZE "Build with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+option(CT_BUILD_SHARED "Build the shared library with the C API (used by the Python bindings)" ON)
 
 find_package(Threads REQUIRED)
+include(GNUInstallDirs)
+
+# Static libraries are linked into the shared library, so they need position-independent code;
+# only the C API is exported from it
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+set(CMAKE_C_VISIBILITY_PRESET hidden)
+set(CMAKE_CXX_VISIBILITY_PRESET hidden)
+set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
 
 if(CT_SANITIZE AND NOT MSVC)
     add_compile_options(-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
@@ -20,16 +29,27 @@ endif()
 
 # Third-party single-header libraries, compiled once without project warnings
 add_library(stb STATIC third_party/stb/stb_impl.c)
-target_include_directories(stb SYSTEM PUBLIC third_party/stb)
+target_include_directories(stb SYSTEM PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb>)
 target_compile_options(stb PRIVATE $<IF:$<C_COMPILER_ID:MSVC>,/W0,-w>)
 
 # miniz: deflate compression for the PNG writer
 add_library(miniz STATIC third_party/miniz/miniz.c)
-target_include_directories(miniz SYSTEM PUBLIC third_party/miniz)
+target_include_directories(miniz SYSTEM PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/third_party/miniz>)
 target_compile_definitions(miniz PUBLIC MINIZ_NO_STDIO MINIZ_NO_TIME MINIZ_NO_ARCHIVE_APIS MINIZ_NO_ZLIB_COMPATIBLE_NAMES)
 target_compile_options(miniz PRIVATE $<IF:$<C_COMPILER_ID:MSVC>,/W0,-w>)
 
-# Everything except main(), shared by the executable and the tests
+# The C++ library: everything except main(), shared by the executable, the C API and the tests
+set(CT_HEADERS
+    src/Blend.h
+    src/Cli.h
+    src/Export.h
+    src/Image.h
+    src/Parallel.h
+    src/Settings.h
+    src/TileGradient.h
+    src/TileSet.h
+    src/Version.h
+)
 add_library(ct_core STATIC
     src/Blend.cpp
     src/Cli.cpp
@@ -38,20 +58,66 @@ add_library(ct_core STATIC
     src/Settings.cpp
     src/TileGradient.cpp
     src/TileSet.cpp
+    src/Version.cpp
+    ${CT_HEADERS}
 )
-target_include_directories(ct_core PUBLIC src)
-target_link_libraries(ct_core PUBLIC stb miniz Threads::Threads)
+set_target_properties(ct_core PROPERTIES EXPORT_NAME core)
+target_include_directories(ct_core PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
+    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/connected_textures>)
+target_compile_definitions(ct_core PRIVATE CT_VERSION="${PROJECT_VERSION}")
+target_link_libraries(ct_core PUBLIC Threads::Threads PRIVATE stb miniz)
+add_library(connected_textures::core ALIAS ct_core)
 
 add_executable(ct src/main.cpp)
 target_link_libraries(ct PRIVATE ct_core)
 
-foreach(target ct_core ct)
+set(CT_WARNING_TARGETS ct_core ct)
+
+# The C API, as a shared library for other languages and engines
+if(CT_BUILD_SHARED)
+    add_library(connected_textures SHARED src/CApi.cpp src/connected_textures.h)
+    target_include_directories(connected_textures PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
+        $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
+    target_compile_definitions(connected_textures PUBLIC CT_SHARED PRIVATE CT_BUILDING_LIBRARY)
+    target_link_libraries(connected_textures PRIVATE ct_core)
+    set_target_properties(connected_textures PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION ${PROJECT_VERSION_MAJOR})
+    add_library(connected_textures::connected_textures ALIAS connected_textures)
+    list(APPEND CT_WARNING_TARGETS connected_textures)
+endif()
+
+foreach(target ${CT_WARNING_TARGETS})
     if(MSVC)
         target_compile_options(${target} PRIVATE /W4 /permissive-)
     else()
         target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)
     endif()
 endforeach()
+
+# Installation: the program, the libraries and headers, a CMake package, and the Python module
+include(CMakePackageConfigHelpers)
+set(CT_CMAKE_DIR ${CMAKE_INSTALL_LIBDIR}/cmake/connected_textures)
+install(TARGETS ct RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+set(CT_INSTALL_TARGETS ct_core stb miniz)
+if(CT_BUILD_SHARED)
+    list(APPEND CT_INSTALL_TARGETS connected_textures)
+    install(FILES src/connected_textures.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+endif()
+install(TARGETS ${CT_INSTALL_TARGETS} EXPORT connected_texturesTargets
+        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(FILES ${CT_HEADERS} DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/connected_textures)
+install(EXPORT connected_texturesTargets NAMESPACE connected_textures:: DESTINATION ${CT_CMAKE_DIR})
+configure_package_config_file(cmake/connected_texturesConfig.cmake.in
+    ${CMAKE_CURRENT_BINARY_DIR}/connected_texturesConfig.cmake INSTALL_DESTINATION ${CT_CMAKE_DIR})
+write_basic_package_version_file(${CMAKE_CURRENT_BINARY_DIR}/connected_texturesConfigVersion.cmake
+    COMPATIBILITY SameMajorVersion)
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/connected_texturesConfig.cmake
+              ${CMAKE_CURRENT_BINARY_DIR}/connected_texturesConfigVersion.cmake
+        DESTINATION ${CT_CMAKE_DIR})
+install(FILES python/connected_textures.py DESTINATION ${CMAKE_INSTALL_DATADIR}/connected_textures/python)
 
 # Tests: run with ctest after building
 include(CTest)
@@ -64,6 +130,20 @@ if(BUILD_TESTING)
         target_compile_options(ct_tests PRIVATE -Wall -Wextra -Wpedantic)
     endif()
     add_test(NAME unit_tests COMMAND ct_tests)
+
+    # The C API from C, and the Python bindings on top of it
+    if(CT_BUILD_SHARED)
+        add_executable(ct_capi_test test/capi_test.c)
+        target_link_libraries(ct_capi_test PRIVATE connected_textures)
+        add_test(NAME c_api COMMAND ct_capi_test)
+        find_package(Python3 COMPONENTS Interpreter)
+        # An instrumented library cannot be loaded into an uninstrumented Python
+        if(Python3_Interpreter_FOUND AND NOT CT_SANITIZE)
+            add_test(NAME python_bindings
+                     COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/python/test_connected_textures.py)
+            set_tests_properties(python_bindings PROPERTIES ENVIRONMENT "CT_LIBRARY=$<TARGET_FILE:connected_textures>")
+        endif()
+    endif()
 
     # End-to-end runs of the executable
     set(CT_TEST_OUT ${CMAKE_CURRENT_BINARY_DIR}/test_output)

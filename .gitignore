@@ -5,3 +5,4 @@ out/
 
 # Local settings file read by default
 /settings.txt
+__pycache__/
