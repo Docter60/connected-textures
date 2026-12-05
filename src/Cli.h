@@ -62,6 +62,7 @@ struct CliOptions {
     fs::path topHeight;
     fs::path bottomHeight;
     bool help = false;
+    bool version = false;
     /** Settings given as options, in command-line order, applied after the settings file */
     std::vector<std::pair<std::string, std::string>> settings;
 };

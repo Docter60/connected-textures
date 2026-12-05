@@ -36,3 +36,9 @@ jobs:
 
       - name: Test
         run: ctest --test-dir build --build-config Release --output-on-failure
+
+      - name: Install
+        shell: bash
+        run: |
+          cmake --install build --config Release --prefix install
+          install/bin/ct --version

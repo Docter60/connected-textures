@@ -141,7 +141,8 @@ if(BUILD_TESTING)
         if(Python3_Interpreter_FOUND AND NOT CT_SANITIZE)
             add_test(NAME python_bindings
                      COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/python/test_connected_textures.py)
-            set_tests_properties(python_bindings PROPERTIES ENVIRONMENT "CT_LIBRARY=$<TARGET_FILE:connected_textures>")
+            set_tests_properties(python_bindings PROPERTIES
+                                 ENVIRONMENT "CT_LIBRARY=$<TARGET_FILE:connected_textures>;PYTHONDONTWRITEBYTECODE=1")
         endif()
     endif()
 
@@ -185,6 +186,8 @@ if(BUILD_TESTING)
                      --gamemaker ${CT_TEST_OUT}/export_gm.txt --gml ${CT_TEST_OUT}/export_gm.gml)
     add_test(NAME cli_rejects_gml_for_dual COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/x.png --gml ${CT_TEST_OUT}/x.gml)
     add_test(NAME cli_help COMMAND ct --help)
+    add_test(NAME cli_version COMMAND ct --version)
+    set_tests_properties(cli_version PROPERTIES PASS_REGULAR_EXPRESSION "^ct ${PROJECT_VERSION}")
     add_test(NAME cli_rejects_missing_image COMMAND ct -t missing.png -b missing.png -o ${CT_TEST_OUT}/x.png)
     add_test(NAME cli_rejects_unknown_option COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/x.png --bogus 1)
     add_test(NAME cli_rejects_bad_setting COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/x.png --seam 1.5)

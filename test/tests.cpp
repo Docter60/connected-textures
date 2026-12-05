@@ -945,6 +945,7 @@ void testCommandLine() {
 
     CHECK(parse({"-h"}).help);
     CHECK(parse({"--help"}).help);
+    CHECK(parse({"--version"}).version);
     CHECK(throws<UsageError>([] { parse({"--bogus", "1"}); }));
     CHECK(throws<UsageError>([] { parse({"-x"}); }));
     CHECK(throws<UsageError>([] { parse({"stray"}); }));

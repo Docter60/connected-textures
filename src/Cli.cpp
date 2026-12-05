@@ -60,7 +60,7 @@ void printUsage(std::ostream& out) {
            "\n"
            "      --write-settings <path>\n"
            "                           save the effective settings to a file\n"
-           "  -h, --help               show this help\n"
+           "  -h, --help               show this help\n"           "      --version            show the version\n"
            "\n"
            "Settings (also allowed in the settings file; lengths are fractions of the tile,\n"
            "or pixels with a px suffix):\n"
@@ -152,8 +152,10 @@ CliOptions parseCommandLine(int argc, const char* const argv[]) {
             throw UsageError("Unexpected argument \"" + arg + "\"");
         }
 
-        if (name == "help") {
-            options.help = true;
+        if (name == "help" || name == "version") {
+            if (inlineValue)
+                throw UsageError("--" + name + " does not take a value");
+            (name == "help" ? options.help : options.version) = true;
             continue;
         }
         if (name == "split" || name == "mask") {

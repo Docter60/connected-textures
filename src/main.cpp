@@ -21,6 +21,7 @@
 #include "Settings.h"
 #include "TileGradient.h"
 #include "TileSet.h"
+#include "Version.h"
 
 namespace fs = std::filesystem;
 
@@ -130,6 +131,10 @@ int run(int argc, char* argv[]) {
     ct::CliOptions options = ct::parseCommandLine(argc, argv);
     if (options.help) {
         ct::printUsage(std::cout);
+        return 0;
+    }
+    if (options.version) {
+        std::cout << "ct " << ct::version() << std::endl;
         return 0;
     }
 
