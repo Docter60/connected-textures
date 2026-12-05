@@ -30,6 +30,14 @@ public:
 };
 
 
+/** An extra pair of texture maps given with --map */
+struct MapOption {
+    std::string name;
+    std::optional<MapKind> kind; ///< unset: normal if the name contains "normal", data otherwise
+    fs::path top, bottom;
+};
+
+
 struct CliOptions {
     fs::path top;
     fs::path bottom;
@@ -45,6 +53,10 @@ struct CliOptions {
     /** Output bits per sample: 8, 16, or 0 to use the larger of the inputs' */
     int depth = 0;
     bool split = false;
+    bool mask = false;
+    std::vector<MapOption> maps;
+    fs::path topHeight;
+    fs::path bottomHeight;
     bool help = false;
     /** Settings given as options, in command-line order, applied after the settings file */
     std::vector<std::pair<std::string, std::string>> settings;

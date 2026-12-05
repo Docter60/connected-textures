@@ -34,7 +34,15 @@ void printUsage(std::ostream& out) {
            "                           <output>_1.png, <output>_2.png, ...\n"
            "      --depth <8|16>       bits per sample of the output (default: as the inputs)\n"
            "      --split             also write each tile to its own file, <output>_<mask>.png\n"
-           "      --preview <path>     also render a sample map built from the tiles\n"
+           "      --preview <path>     also render a sample map built from the tiles\n"           "      --mask               also write the blend weights as <output>_mask.png\n"
+           "                           (16-bit grey: white = top texture)\n"
+           "      --map <name>[:<kind>]=<top>,<bottom>\n"
+           "                           blend another pair of maps (normal, height, roughness...)\n"
+           "                           the same way, into <output>_<name>.png; kind is color,\n"
+           "                           data or normal (default: normal if the name contains\n"
+           "                           \"normal\", otherwise data); may be repeated\n"
+           "      --top-height <path>, --bottom-height <path>\n"
+           "                           height maps for height blending (default: brightness)\n"
            "      --write-settings <path>\n"
            "                           save the effective settings to a file\n"
            "  -h, --help               show this help\n"
@@ -42,7 +50,8 @@ void printUsage(std::ostream& out) {
            "Settings (also allowed in the settings file; lengths are fractions of the tile,\n"
            "or pixels with a px suffix):\n"
            "      --seam <length>      where seams cross tile edges (default 0.5)\n"
-           "      --blend <length>     how far blending reaches from the seam (default 0.08)\n"
+           "      --blend <length>     how far blending reaches from the seam; 0 = hard edge\n"
+           "                           (default 0.08)\n"
            "      --roughness <n>      how far the seam wanders (default 0.09)\n"
            "      --curve <walk|wave|fractal>\n"
            "                           jagged random walk, smooth waves or layered noise\n"
@@ -54,8 +63,50 @@ void printUsage(std::ostream& out) {
            "      --diagonals <top|bottom>\n"
            "                           texture that stays connected in diagonal tiles (default top)\n"
            "      --colorspace <linear|srgb>\n"
-           "                           colour space for mixing the textures (default linear)\n";
+           "                           colour space for mixing the textures (default linear)\n"
+           "      --height <n>         height blending strength, 0 = off (default 0; try 0.5)\n"
+           "      --dither <none|ordered|noise>\n"
+           "                           pixel-art transitions without mixed colours (default none);\n"
+           "                           with --blend 0, edges are hard\n";
 }
+
+
+namespace {
+
+/** Parses "name[:kind]=top,bottom" */
+MapOption parseMapOption(const std::string& text) {
+    const std::string usage = "--map needs name=top,bottom or name:kind=top,bottom, not \"" + text + "\"";
+    size_t equals = text.find('=');
+    if (equals == std::string::npos)
+        throw UsageError(usage);
+    MapOption map;
+    map.name = text.substr(0, equals);
+    size_t colon = map.name.find(':');
+    if (colon != std::string::npos) {
+        std::string kind = map.name.substr(colon + 1);
+        map.name.erase(colon);
+        if (kind == "color")
+            map.kind = MapKind::Color;
+        else if (kind == "data")
+            map.kind = MapKind::Data;
+        else if (kind == "normal")
+            map.kind = MapKind::Normal;
+        else
+            throw UsageError("--map kind must be color, data or normal, not \"" + kind + "\"");
+    }
+    if (map.name.empty() || map.name == "mask" ||
+        map.name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != std::string::npos)
+        throw UsageError("--map name must be letters, digits, '_' or '-' (and not \"mask\"), not \"" + map.name + "\"");
+    std::string paths = text.substr(equals + 1);
+    size_t comma = paths.find(',');
+    if (comma == std::string::npos || comma == 0 || comma + 1 == paths.size())
+        throw UsageError(usage);
+    map.top = paths.substr(0, comma);
+    map.bottom = paths.substr(comma + 1);
+    return map;
+}
+
+} // namespace
 
 
 CliOptions parseCommandLine(int argc, const char* const argv[]) {
@@ -90,10 +141,10 @@ CliOptions parseCommandLine(int argc, const char* const argv[]) {
             options.help = true;
             continue;
         }
-        if (name == "split") {
+        if (name == "split" || name == "mask") {
             if (inlineValue)
-                throw UsageError("--split does not take a value");
-            options.split = true;
+                throw UsageError("--" + name + " does not take a value");
+            (name == "split" ? options.split : options.mask) = true;
             continue;
         }
 
@@ -134,6 +185,12 @@ CliOptions parseCommandLine(int argc, const char* const argv[]) {
             if (!(in >> count) || !(in >> std::ws).eof() || count < 1)
                 throw UsageError("--" + name + " needs a whole number of at least 1, not \"" + text + "\"");
             (name == "count" ? options.count : options.variants) = count;
+        } else if (name == "map") {
+            options.maps.push_back(parseMapOption(value()));
+        } else if (name == "top-height") {
+            options.topHeight = value();
+        } else if (name == "bottom-height") {
+            options.bottomHeight = value();
         } else if (name == "depth") {
             std::string text = value();
             if (text == "8" || text == "16")

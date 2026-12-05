@@ -114,4 +114,135 @@ Image blendTile(const Image& top, const Image& bottom, const Gradient& gradient,
 }
 
 
+Image blendImages(const Image& top, const Image& bottom, const Gradient& gradient, MapKind kind, ColorSpace space) {
+    if (kind == MapKind::Color)
+        return blendTile(top, bottom, gradient, space);
+    if (top.width != bottom.width || top.height != bottom.height || top.channels != bottom.channels ||
+        top.depth != bottom.depth)
+        throw std::invalid_argument("blendImages: maps must have the same size, channel count and depth");
+    if (gradient.width != top.width || gradient.height != top.height)
+        throw std::invalid_argument("blendImages: gradient size does not match the maps");
+
+    const int channels = top.channels;
+    const bool normal = kind == MapKind::Normal && channels >= 3;
+    const SampleCodec& plain = SampleCodec::get(top.depth, false);
+    const size_t pixelBytes = top.bytesPerPixel();
+
+    Image out(top.width, top.height, channels, top.depth);
+    for (int y = 0; y < out.height; ++y) {
+        for (int x = 0; x < out.width; ++x) {
+            const float r = gradient.at(x, y);
+            if (r <= 0.0f || r >= 1.0f) {
+                std::memcpy(out.at(x, y), (r <= 0.0f ? top : bottom).at(x, y), pixelBytes);
+                continue;
+            }
+            int c = 0;
+            if (normal) {
+                float n[3], length = 0.0f;
+                for (int i = 0; i < 3; ++i) {
+                    float a = plain.toFloat[top.sample(x, y, i)] * 2.0f - 1.0f;
+                    float b = plain.toFloat[bottom.sample(x, y, i)] * 2.0f - 1.0f;
+                    n[i] = (1.0f - r) * a + r * b;
+                    length += n[i] * n[i];
+                }
+                length = std::sqrt(length);
+                for (int i = 0; i < 3; ++i) {
+                    float v = length > 0.0f ? n[i] / length : (i == 2 ? 1.0f : 0.0f);
+                    out.setSample(x, y, i, plain.encode(v * 0.5f + 0.5f));
+                }
+                c = 3;
+            }
+            for (; c < channels; ++c) {
+                float a = plain.toFloat[top.sample(x, y, c)], b = plain.toFloat[bottom.sample(x, y, c)];
+                out.setSample(x, y, c, plain.encode((1.0f - r) * a + r * b));
+            }
+        }
+    }
+    return out;
+}
+
+
+HeightMap heightMap(const Image& image) {
+    HeightMap map;
+    map.width = image.width;
+    map.height = image.height;
+    map.values.resize((size_t)image.width * image.height);
+    const int color = image.channels == 2 || image.channels == 4 ? image.channels - 1 : image.channels;
+    const float scale = 1.0f / (float)image.maxValue();
+    for (int y = 0; y < image.height; ++y) {
+        for (int x = 0; x < image.width; ++x) {
+            float v = color >= 3 ? 0.299f * image.sample(x, y, 0) + 0.587f * image.sample(x, y, 1) +
+                                       0.114f * image.sample(x, y, 2)
+                                 : (float)image.sample(x, y, 0);
+            map.values[(size_t)y * image.width + x] = v * scale;
+        }
+    }
+    return map;
+}
+
+
+namespace {
+
+/** 8x8 Bayer matrix: thresholds for ordered dithering */
+constexpr unsigned char BAYER8[8][8] = {
+    {0, 32, 8, 40, 2, 34, 10, 42},  {48, 16, 56, 24, 50, 18, 58, 26}, {12, 44, 4, 36, 14, 46, 6, 38},
+    {60, 28, 52, 20, 62, 30, 54, 22}, {3, 35, 11, 43, 1, 33, 9, 41},  {51, 19, 59, 27, 49, 17, 57, 25},
+    {15, 47, 7, 39, 13, 45, 5, 37},  {63, 31, 55, 23, 61, 29, 53, 21},
+};
+
+
+/** A threshold in (0, 1) that looks random but depends only on the pixel position */
+float noiseThreshold(int x, int y) {
+    uint64_t v = (uint64_t)(uint32_t)x * 0x9E3779B97F4A7C15ull ^ ((uint64_t)(uint32_t)y + 0x632BE59BD9B4E019ull) * 0xC2B2AE3D27D4EB4Full;
+    v ^= v >> 31;
+    v *= 0xBF58476D1CE4E5B9ull;
+    v ^= v >> 29;
+    return ((float)(v >> 40) + 0.5f) / 16777216.0f;
+}
+
+} // namespace
+
+
+void shapeWeights(Gradient& weights, const HeightMap* top, const HeightMap* bottom, const WeightOptions& options) {
+    const bool heights = options.height > 0.0;
+    if (heights) {
+        for (const HeightMap* map : {top, bottom}) {
+            if (!map || map->width != weights.width || map->height != weights.height)
+                throw std::invalid_argument("shapeWeights: height maps must match the tile size");
+        }
+    }
+    if (!heights && options.dither == Dither::None)
+        return;
+
+    const float k = (float)options.height;
+    const float sharpness = 1.0f + 4.0f * k;
+    for (int y = 0; y < weights.height; ++y) {
+        for (int x = 0; x < weights.width; ++x) {
+            float& r = weights.weights[(size_t)y * weights.width + x];
+            if (r <= 0.0f || r >= 1.0f)
+                continue;
+            if (heights) {
+                // Shift the transition towards the higher texture, most strongly mid-way, and
+                // sharpen it. At r = 0 and r = 1 nothing changes.
+                float shift = k * (bottom->at(x, y) - top->at(x, y)) * 4.0f * r * (1.0f - r);
+                r = std::clamp(0.5f + sharpness * (r - 0.5f + shift), 0.0f, 1.0f);
+            }
+            if (options.dither != Dither::None && r > 0.0f && r < 1.0f) {
+                float threshold = options.dither == Dither::Ordered ? (BAYER8[y % 8][x % 8] + 0.5f) / 64.0f
+                                                                     : noiseThreshold(x, y);
+                r = r > threshold ? 1.0f : 0.0f;
+            }
+        }
+    }
+}
+
+
+Image weightImage(const Gradient& weights) {
+    Image image(weights.width, weights.height, 1, 16);
+    for (int y = 0; y < weights.height; ++y)
+        for (int x = 0; x < weights.width; ++x)
+            image.setSample(x, y, 0, (unsigned)std::lround((1.0f - weights.at(x, y)) * 65535.0f));
+    return image;
+}
+
 } // namespace ct

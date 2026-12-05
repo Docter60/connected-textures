@@ -487,8 +487,8 @@ std::vector<std::string> validateParams(GradientParams& params) {
         throw std::invalid_argument("Tiles must be at least 2x2 pixels");
     if (!(params.seam > 0.0 && params.seam < 1.0))
         throw std::invalid_argument("seam must be between 0 and 1 (exclusive)");
-    if (!(params.blend > 0.0))
-        throw std::invalid_argument("blend must be greater than 0");
+    if (!(params.blend >= 0.0))
+        throw std::invalid_argument("blend must not be negative");
     if (!(params.roughness >= 0.0))
         throw std::invalid_argument("roughness must not be negative");
     if (params.samples != 0 && params.samples < 3)
@@ -539,9 +539,12 @@ Gradient generateGradient(unsigned mask, const GradientParams& params, std::mt19
         for (size_t i = 1; i < c.points.size(); ++i)
             segments.push_back({c.points[i - 1], c.points[i], first, last});
     }
+    // With no blend distance, every pixel is purely the texture on its side of the seam
     const double blend = params.blend;
-    std::vector<double> distance = params.referenceDistance ? distanceFieldReference(segments, w, h, blend)
-                                                            : distanceField(segments, w, h, blend);
+    std::vector<double> distance;
+    if (blend > 0.0)
+        distance = params.referenceDistance ? distanceFieldReference(segments, w, h, blend)
+                                            : distanceField(segments, w, h, blend);
 
     g.weights.resize((size_t)w * h);
     for (int y = 0; y < h; ++y) {
@@ -554,7 +557,7 @@ Gradient generateGradient(unsigned mask, const GradientParams& params, std::mt19
                     break;
                 }
             }
-            double half = 0.5 * distance[(size_t)y * w + x] / blend;
+            double half = blend > 0.0 ? 0.5 * distance[(size_t)y * w + x] / blend : 0.5;
             double weight = m == Material::Bottom ? 0.5 + half : 0.5 - half;
             g.weights[(size_t)y * w + x] = (float)std::clamp(weight, 0.0, 1.0);
         }

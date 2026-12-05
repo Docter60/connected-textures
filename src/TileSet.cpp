@@ -27,7 +27,16 @@ std::mt19937_64 tileVariantRng(uint64_t seed, int id, int variant) {
 }
 
 
-TileSet generateTileSet(const Image& top, const Image& bottom, const TileSetOptions& options) {
+Image TileSet::layerImage(int id, int variant, int layer) const {
+    if (layer == MASK_LAYER)
+        return weightImage(weights(id, variant));
+    return image(id, variant, layer);
+}
+
+
+TileSet generateTileSet(const TileSetInputs& inputs, const TileSetOptions& options) {
+    const Image& top = inputs.top;
+    const Image& bottom = inputs.bottom;
     if (top.width != bottom.width || top.height != bottom.height)
         throw std::invalid_argument("Top and bottom images do not share the same dimensions");
     if (top.channels != bottom.channels || top.depth != bottom.depth)
@@ -36,6 +45,20 @@ TileSet generateTileSet(const Image& top, const Image& bottom, const TileSetOpti
         throw std::invalid_argument("Gradient size does not match the images");
     if (options.variants < 1)
         throw std::invalid_argument("A tile set needs at least one variant");
+    for (const MapPair& map : inputs.maps) {
+        if (map.top.width != top.width || map.top.height != top.height || map.bottom.width != top.width ||
+            map.bottom.height != top.height)
+            throw std::invalid_argument("The " + map.name + " maps must be the same size as the textures");
+        if (map.top.channels != map.bottom.channels || map.top.depth != map.bottom.depth)
+            throw std::invalid_argument("The " + map.name + " maps must have the same channel count and depth");
+    }
+
+    // Heights for height blending: given, or the textures' brightness
+    HeightMap topHeight, bottomHeight;
+    if (options.weights.height > 0.0) {
+        topHeight = inputs.topHeight.empty() ? heightMap(top) : inputs.topHeight;
+        bottomHeight = inputs.bottomHeight.empty() ? heightMap(bottom) : inputs.bottomHeight;
+    }
 
     TileSet set;
     set.kind = options.kind;
@@ -44,6 +67,8 @@ TileSet generateTileSet(const Image& top, const Image& bottom, const TileSetOpti
     set.tileHeight = top.height;
     set.channels = top.channels;
     set.depth = top.depth;
+    for (const MapPair& map : inputs.maps)
+        set.mapNames.push_back(map.name);
     for (int mask = 0; mask < TILE_COUNT; ++mask)
         set.ids.push_back(mask);
     set.slot_.assign(TILE_COUNT, -1);
@@ -53,14 +78,28 @@ TileSet generateTileSet(const Image& top, const Image& bottom, const TileSetOpti
     const int perVariant = (int)set.ids.size();
     const int total = perVariant * options.variants;
     set.weights_.resize(total);
-    set.images_.resize(total);
+    set.layers_.assign(1 + inputs.maps.size(), std::vector<Image>(total));
     parallelFor(total, [&](int i) {
         const int variant = i / perVariant, id = set.ids[i % perVariant];
         std::mt19937_64 rng = tileVariantRng(options.seed, id, variant);
-        set.weights_[i] = generateGradient((unsigned)id, options.params, rng);
-        set.images_[i] = blendTile(top, bottom, set.weights_[i], options.colorSpace);
+        Gradient& weights = set.weights_[i];
+        weights = generateGradient((unsigned)id, options.params, rng);
+        shapeWeights(weights, &topHeight, &bottomHeight, options.weights);
+        set.layers_[0][i] = blendTile(top, bottom, weights, options.colorSpace);
+        for (size_t m = 0; m < inputs.maps.size(); ++m) {
+            const MapPair& map = inputs.maps[m];
+            set.layers_[m + 1][i] = blendImages(map.top, map.bottom, weights, map.kind, options.colorSpace);
+        }
     });
     return set;
+}
+
+
+TileSet generateTileSet(const Image& top, const Image& bottom, const TileSetOptions& options) {
+    TileSetInputs inputs;
+    inputs.top = top;
+    inputs.bottom = bottom;
+    return generateTileSet(inputs, options);
 }
 
 
@@ -139,13 +178,18 @@ std::vector<SheetCell> sheetCells(const TileSet& set, Layout layout) {
 }
 
 
-Image composeSheet(const TileSet& set, Layout layout) {
+Image composeSheet(const TileSet& set, Layout layout, int layer) {
     const LayoutInfo& info = layoutInfo(layout);
+    const std::vector<SheetCell> cells = sheetCells(set, layout);
     const int w = set.tileWidth, h = set.tileHeight;
-    Image sheet(w * info.columns * set.variants, h * info.rows, set.channels, set.depth);
-    for (const SheetCell& cell : sheetCells(set, layout)) {
-        if (cell.id != NO_TILE)
-            sheet.blit(set.image(cell.id, cell.variant), cell.column * w, cell.row * h);
+    Image sheet;
+    for (const SheetCell& cell : cells) {
+        if (cell.id == NO_TILE)
+            continue;
+        Image tile = set.layerImage(cell.id, cell.variant, layer);
+        if (sheet.empty())
+            sheet = Image(w * info.columns * set.variants, h * info.rows, tile.channels, tile.depth);
+        sheet.blit(tile, cell.column * w, cell.row * h);
     }
     return sheet;
 }
@@ -182,8 +226,8 @@ Image renderMap(const TileSet& set, const std::vector<std::string>& grid) {
     Image map(w * (int)columns, h * (int)rows, set.channels, set.depth);
     for (size_t row = 0; row < rows; ++row) {
         for (size_t column = 0; column < columns; ++column) {
-            int mask = (isTop(column, row) ? CORNER_TL : 0) | (isTop(column + 1, row) ? CORNER_TR : 0) |
-                       (isTop(column, row + 1) ? CORNER_BL : 0) | (isTop(column + 1, row + 1) ? CORNER_BR : 0);
+            int mask = (isTop(column, row) ? (int)CORNER_TL : 0) | (isTop(column + 1, row) ? (int)CORNER_TR : 0) |
+                       (isTop(column, row + 1) ? (int)CORNER_BL : 0) | (isTop(column + 1, row + 1) ? (int)CORNER_BR : 0);
             int variant = (int)(positionHash(column, row) % (uint32_t)set.variants);
             map.blit(set.image(mask, variant), (int)column * w, (int)row * h);
         }

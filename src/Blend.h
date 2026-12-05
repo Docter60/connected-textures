@@ -5,6 +5,8 @@
  */
 #pragma once
 
+#include <vector>
+
 #include "Image.h"
 #include "TileGradient.h"
 
@@ -27,5 +29,69 @@ enum class ColorSpace {
  * @param gradient weight of the bottom texture per pixel
  */
 Image blendTile(const Image& top, const Image& bottom, const Gradient& gradient, ColorSpace space = ColorSpace::Linear);
+
+
+/** How a pair of texture maps is mixed */
+enum class MapKind {
+    Color,  ///< colour: mixed in the chosen colour space, alpha premultiplied (as blendTile)
+    Data,   ///< stored values mixed directly, every channel alike (height, roughness, masks...)
+    Normal, ///< tangent-space normals in RGB: mixed as vectors and renormalised; alpha as data
+};
+
+
+/**
+ * Blends two texture maps with a gradient, like blendTile but for any kind of map
+ */
+Image blendImages(const Image& top, const Image& bottom, const Gradient& gradient, MapKind kind,
+                  ColorSpace space = ColorSpace::Linear);
+
+
+/** Per-pixel heights in [0, 1] */
+struct HeightMap {
+    int width = 0;
+    int height = 0;
+    std::vector<float> values;
+
+    bool empty() const { return values.empty(); }
+    float at(int x, int y) const { return values[(size_t)y * width + x]; }
+};
+
+
+/** Heights from an image: its brightness, ignoring alpha */
+HeightMap heightMap(const Image& image);
+
+
+/** How blending turns into texture in pixel-art style */
+enum class Dither {
+    None,    ///< mix colours smoothly
+    Ordered, ///< each pixel is one texture or the other, in a regular 8x8 Bayer pattern
+    Noise,   ///< each pixel is one texture or the other, at random
+};
+
+
+struct WeightOptions {
+    /**
+     * Height-based blending strength; 0 turns it off. In the transition, the texture that is
+     * higher at a pixel wins, so stones and tufts poke through instead of fading out.
+     */
+    double height = 0.0;
+    Dither dither = Dither::None;
+};
+
+
+/**
+ * Applies height blending and dithering to a tile's weights. Pure pixels (weight 0 or 1) are not
+ * changed, so tiles stay seamless.
+ *
+ * @param top heights of the top texture, or null
+ * @param bottom heights of the bottom texture, or null
+ */
+void shapeWeights(Gradient& weights, const HeightMap* top, const HeightMap* bottom, const WeightOptions& options);
+
+
+/**
+ * The top texture's share of each pixel as a 16-bit grey image: white = top, black = bottom
+ */
+Image weightImage(const Gradient& weights);
 
 } // namespace ct

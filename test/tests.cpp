@@ -199,6 +199,7 @@ void testTilesAreSeamless() {
         {"fractal", [](GradientParams& p) { p.style = CurveStyle::Fractal; }, 64, 64},
         {"fractal coarse", [](GradientParams& p) { p.style = CurveStyle::Fractal; p.scale = 0.6; p.octaves = 2; }, 64, 64},
         {"smooth walk", [](GradientParams& p) { p.scale = 0.1; p.roughness = 0.2; }, 64, 64},
+        {"hard edge", [](GradientParams& p) { p.blend = 0.0; }, 32, 32},
     };
     for (const Case& c : cases) {
         for (uint64_t seed : {1ull, 2ull, 12345678901234ull}) {
@@ -335,8 +336,11 @@ void testValidateParams() {
         CHECK(throws<std::invalid_argument>([&] { validateParams(bad); }));
     }
     GradientParams bad = makeParams(64, 64);
-    bad.blend = 0.0;
+    bad.blend = -0.01;
     CHECK(throws<std::invalid_argument>([&] { validateParams(bad); }));
+    GradientParams hard = makeParams(64, 64);
+    hard.blend = 0.0;
+    CHECK(validateParams(hard).empty());
     bad = makeParams(64, 64);
     bad.samples = 2;
     CHECK(throws<std::invalid_argument>([&] { validateParams(bad); }));
@@ -346,6 +350,101 @@ void testValidateParams() {
     bad = makeParams(64, 64);
     bad.scale = -0.1;
     CHECK(throws<std::invalid_argument>([&] { validateParams(bad); }));
+}
+
+
+void testHardEdgesAndDithering() {
+    GradientParams params = makeParams(32, 32);
+    params.blend = 0.0;
+    validateParams(params);
+    bool binary = true;
+    for (const Gradient& g : allGradients(params, 4))
+        for (float w : g.weights)
+            binary = binary && (w == 0.0f || w == 1.0f);
+    CHECK(binary);
+
+    // Dithering turns blends into whole pixels, keeping the average and the pure pixels
+    GradientParams smooth = makeParams(64, 64);
+    for (Dither dither : {Dither::Ordered, Dither::Noise}) {
+        std::mt19937_64 rng = tileRng(5, CORNER_TL | CORNER_TR);
+        Gradient g = generateGradient(CORNER_TL | CORNER_TR, smooth, rng);
+        Gradient d = g;
+        WeightOptions options;
+        options.dither = dither;
+        shapeWeights(d, nullptr, nullptr, options);
+        double before = 0.0, after = 0.0;
+        bool pureKept = true;
+        binary = true;
+        for (size_t i = 0; i < g.weights.size(); ++i) {
+            before += g.weights[i];
+            after += d.weights[i];
+            binary = binary && (d.weights[i] == 0.0f || d.weights[i] == 1.0f);
+            if (g.weights[i] == 0.0f || g.weights[i] == 1.0f)
+                pureKept = pureKept && d.weights[i] == g.weights[i];
+        }
+        CHECK(binary);
+        CHECK(pureKept);
+        CHECK_MSG(std::abs(before - after) < 0.05 * before, "dither changes coverage: " << before << " -> " << after);
+    }
+}
+
+
+void testHeightBlending() {
+    GradientParams params = makeParams(48, 48);
+    std::mt19937_64 rng = tileRng(2, CORNER_TL | CORNER_TR);
+    Gradient g = generateGradient(CORNER_TL | CORNER_TR, params, rng);
+
+    // A bottom texture that is higher everywhere pulls the transition towards the top texture
+    HeightMap low{48, 48, std::vector<float>(48 * 48, 0.2f)}, high{48, 48, std::vector<float>(48 * 48, 0.8f)};
+    Gradient shaped = g;
+    WeightOptions options;
+    options.height = 0.5;
+    shapeWeights(shaped, &low, &high, options);
+    double before = 0.0, after = 0.0;
+    bool pureKept = true;
+    for (size_t i = 0; i < g.weights.size(); ++i) {
+        before += g.weights[i];
+        after += shaped.weights[i];
+        if (g.weights[i] == 0.0f || g.weights[i] == 1.0f)
+            pureKept = pureKept && shaped.weights[i] == g.weights[i];
+    }
+    CHECK(pureKept);
+    CHECK(after > before);
+
+    HeightMap wrongSize{8, 8, std::vector<float>(64, 0.5f)};
+    CHECK(throws<std::invalid_argument>([&] { shapeWeights(shaped, &wrongSize, &high, options); }));
+}
+
+
+void testMapsAndMask() {
+    // Normal maps stay unit length; data maps mix plainly
+    Image up = solidImage(2, 2, {128, 128, 255}), right = solidImage(2, 2, {255, 128, 128});
+    Image normal = blendImages(up, right, constantGradient(2, 2, 0.5f), MapKind::Normal);
+    double nx = normal.at(0, 0)[0] / 255.0 * 2 - 1, ny = normal.at(0, 0)[1] / 255.0 * 2 - 1,
+           nz = normal.at(0, 0)[2] / 255.0 * 2 - 1;
+    CHECK(std::abs(std::sqrt(nx * nx + ny * ny + nz * nz) - 1.0) < 0.02);
+    CHECK(std::abs(nx - nz) < 0.02);
+    Image data = blendImages(solidImage(2, 2, {0}), solidImage(2, 2, {200}), constantGradient(2, 2, 0.25f), MapKind::Data);
+    CHECK(data.at(0, 0)[0] == 50);
+
+    TileSetInputs inputs;
+    inputs.top = noiseImage(16, 16, 3, 1);
+    inputs.bottom = noiseImage(16, 16, 3, 2);
+    inputs.maps.push_back({"normal", MapKind::Normal, solidImage(16, 16, {128, 128, 255}), solidImage(16, 16, {255, 128, 128})});
+    inputs.maps.push_back({"height", MapKind::Data, noiseImage(16, 16, 1, 3), noiseImage(16, 16, 1, 4)});
+    TileSetOptions options;
+    options.params = makeParams(16, 16);
+    TileSet set = generateTileSet(inputs, options);
+    CHECK(set.layerCount() == 3 && set.mapNames.size() == 2 && set.mapNames[1] == "height");
+    CHECK(set.image(15, 0, 2).pixels == inputs.maps[1].top.pixels);
+    Image heights = composeSheet(set, Layout::Dual, 2);
+    CHECK(heights.channels == 1 && heights.width == 64);
+    Image mask = composeSheet(set, Layout::Dual, MASK_LAYER);
+    CHECK(mask.depth == 16 && mask.channels == 1);
+    CHECK(mask.sample(16 * 3 + 8, 0, 0) == 65535 && mask.sample(8, 8, 0) == 0); // mask 3's top edge, mask 0
+
+    inputs.maps[1].top = noiseImage(8, 8, 1, 3);
+    CHECK(throws<std::invalid_argument>([&] { generateTileSet(inputs, options); }));
 }
 
 
@@ -530,6 +629,11 @@ void testSettings() {
     applySetting(s, "scale", "12px");
     applySetting(s, "octaves", "3");
     CHECK(s.curve == CurveStyle::Fractal && s.scale.pixels && s.scale.value == 12.0 && s.octaves == 3);
+    applySetting(s, "height", "0.4");
+    applySetting(s, "dither", "Noise");
+    CHECK(s.height == 0.4 && s.dither == Dither::Noise);
+    CHECK(throws<std::invalid_argument>([&] { applySetting(s, "height", "-1"); }));
+    CHECK(throws<std::invalid_argument>([&] { applySetting(s, "dither", "floyd"); }));
     CHECK(throws<std::invalid_argument>([&] { applySetting(s, "seam", "abc"); }));
     CHECK(throws<std::invalid_argument>([&] { applySetting(s, "seam", "0.3x"); }));
     CHECK(throws<std::invalid_argument>([&] { applySetting(s, "curve", "zigzag"); }));
@@ -614,6 +718,14 @@ void testCommandLine() {
     CHECK(throws<UsageError>([] { parse({"--count", "0"}); }));
     CHECK(throws<UsageError>([] { parse({"--layout", "grid"}); }));
     CHECK(parse({"--variants", "4"}).variants == 4);
+    CliOptions maps = parse({"--map", "normal=a.png,b.png", "--map=rough:data=c d.png,e.png", "--mask"});
+    CHECK(maps.mask && maps.maps.size() == 2);
+    CHECK(maps.maps[0].name == "normal" && !maps.maps[0].kind && maps.maps[0].top == "a.png" && maps.maps[0].bottom == "b.png");
+    CHECK(maps.maps[1].name == "rough" && maps.maps[1].kind == MapKind::Data && maps.maps[1].top == "c d.png");
+    CHECK(throws<UsageError>([] { parse({"--map", "normal=a.png"}); }));
+    CHECK(throws<UsageError>([] { parse({"--map", "mask=a.png,b.png"}); }));
+    CHECK(throws<UsageError>([] { parse({"--map", "n:shiny=a.png,b.png"}); }));
+    CHECK(throws<UsageError>([] { parse({"--map", "bad/name=a.png,b.png"}); }));
     CHECK(throws<UsageError>([] { parse({"--variants", "0"}); }));
     CHECK(throws<UsageError>([] { parse({"--split=yes"}); }));
     CHECK(parse({"--depth", "16"}).depth == 16);
@@ -634,6 +746,9 @@ int main() {
         {"variants", testVariants},
         {"validate params", testValidateParams},
         {"blending", testBlending},
+        {"hard edges and dithering", testHardEdgesAndDithering},
+        {"height blending", testHeightBlending},
+        {"maps and mask", testMapsAndMask},
         {"rendered map is seamless", testRenderedMapIsSeamless},
         {"image round trip", testImageRoundTrip},
         {"png formats", testPngFormats},

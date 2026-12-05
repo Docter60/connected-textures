@@ -66,6 +66,15 @@ std::string formatLength(const Length& length) {
 }
 
 
+const char* ditherName(Dither dither) {
+    switch (dither) {
+    case Dither::Ordered: return "ordered";
+    case Dither::Noise: return "noise";
+    default: return "none";
+    }
+}
+
+
 const char* curveName(CurveStyle style) {
     switch (style) {
     case CurveStyle::Wave: return "wave";
@@ -79,7 +88,7 @@ const char* curveName(CurveStyle style) {
 
 bool isSettingKey(const std::string& key) {
     static const char* keys[] = {"seam", "blend", "roughness", "samples", "curve", "waves", "scale", "octaves",
-                                 "diagonals", "colorspace",
+                                 "diagonals", "colorspace", "height", "dither",
                                  "seamHeight", "steepness", "variance", "sampleCount"};
     return std::find(std::begin(keys), std::end(keys), key) != std::end(keys);
 }
@@ -135,6 +144,21 @@ void applySetting(Settings& settings, const std::string& key, const std::string&
             settings.colorSpace = ColorSpace::Srgb;
         else
             throw std::invalid_argument("colorspace must be \"linear\" or \"srgb\", not \"" + value + "\"");
+    } else if (key == "height") {
+        double height = parseNumber<double>(key, value);
+        if (!(height >= 0.0))
+            throw std::invalid_argument("height must not be negative");
+        settings.height = height;
+    } else if (key == "dither") {
+        std::string v = lower(value);
+        if (v == "none")
+            settings.dither = Dither::None;
+        else if (v == "ordered")
+            settings.dither = Dither::Ordered;
+        else if (v == "noise")
+            settings.dither = Dither::Noise;
+        else
+            throw std::invalid_argument("dither must be \"none\", \"ordered\" or \"noise\", not \"" + value + "\"");
     } else {
         throw std::invalid_argument("Unknown setting \"" + key + "\"");
     }
@@ -174,7 +198,7 @@ void writeSettingsFile(const Settings& settings, const fs::path& path) {
            "# Where seams cross tile edges, measured from the top-texture corner\n"
            "seam = " << formatLength(settings.seam) << "\n"
            "\n"
-           "# Distance from the seam at which blending reaches the pure texture\n"
+           "# Distance from the seam at which blending reaches the pure texture (0 = hard edge)\n"
            "blend = " << formatLength(settings.blend) << "\n"
            "\n";
     if (settings.roughnessIsLegacyVariance) {
@@ -206,9 +230,23 @@ void writeSettingsFile(const Settings& settings, const fs::path& path) {
            "diagonals = " << (settings.diagonals == DiagonalConnect::Top ? "top" : "bottom") << "\n"
            "\n"
            "# Colour space for mixing: linear (keeps brightness through transitions) or srgb\n"
-           "colorspace = " << (settings.colorSpace == ColorSpace::Linear ? "linear" : "srgb") << "\n";
+           "colorspace = " << (settings.colorSpace == ColorSpace::Linear ? "linear" : "srgb") << "\n"
+           "\n"
+           "# Height-based blending strength (0 = off): in transitions the higher texture wins\n"
+           "height = " << formatNumber(settings.height) << "\n"
+           "\n"
+           "# Pixel-art transitions: none (smooth), ordered (Bayer pattern) or noise\n"
+           "dither = " << ditherName(settings.dither) << "\n";
     if (!out)
         throw std::runtime_error("Could not write settings file " + path.string());
+}
+
+
+WeightOptions weightOptions(const Settings& settings) {
+    WeightOptions options;
+    options.height = settings.height;
+    options.dither = settings.dither;
+    return options;
 }
 
 

@@ -41,6 +41,34 @@ fs::path withSuffix(const fs::path& path, int variant, int count) {
 }
 
 
+void checkSize(const ct::Image& image, int width, int height, const std::string& what) {
+    if (image.width != width || image.height != height) {
+        throw std::runtime_error(what + " must be " + std::to_string(width) + "x" + std::to_string(height) +
+                                 ", the size of the textures, not " + std::to_string(image.width) + "x" +
+                                 std::to_string(image.height));
+    }
+}
+
+
+/**
+ * Loads two images that are blended together, converting both to the larger channel count and
+ * bit depth (or the given depth)
+ */
+void loadPair(const fs::path& topPath, const fs::path& bottomPath, int depthOverride, ct::Image& top,
+              ct::Image& bottom, const std::string& what) {
+    const ct::ImageInfo topInfo = ct::probeImage(topPath), bottomInfo = ct::probeImage(bottomPath);
+    const int channels = std::max(topInfo.channels, bottomInfo.channels);
+    const int depth = depthOverride != 0 ? depthOverride : std::max(topInfo.depth, bottomInfo.depth);
+    top = ct::loadImage(topPath, channels, depth);
+    bottom = ct::loadImage(bottomPath, channels, depth);
+    if (top.width != bottom.width || top.height != bottom.height) {
+        throw std::runtime_error(what + " must be the same size (" + std::to_string(top.width) + "x" +
+                                 std::to_string(top.height) + " vs " + std::to_string(bottom.width) + "x" +
+                                 std::to_string(bottom.height) + ")");
+    }
+}
+
+
 uint64_t randomSeed() {
     std::random_device device;
     return ((uint64_t)device() << 32) ^ device();
@@ -88,19 +116,36 @@ int run(int argc, char* argv[]) {
 
     // Load both textures with the larger channel count and bit depth, so a grey, opaque or 8-bit
     // texture is converted instead of the other texture losing its colour, alpha or precision
-    const ct::ImageInfo topInfo = ct::probeImage(options.top), bottomInfo = ct::probeImage(options.bottom);
-    const int channels = std::max(topInfo.channels, bottomInfo.channels);
-    const int depth = options.depth != 0 ? options.depth : std::max(topInfo.depth, bottomInfo.depth);
-    ct::Image top = ct::loadImage(options.top, channels, depth);
-    ct::Image bottom = ct::loadImage(options.bottom, channels, depth);
-    if (top.width != bottom.width || top.height != bottom.height) {
-        throw std::runtime_error("Top and bottom images must be the same size (" + std::to_string(top.width) + "x" +
-                                 std::to_string(top.height) + " vs " + std::to_string(bottom.width) + "x" +
-                                 std::to_string(bottom.height) + ")");
+    ct::TileSetInputs inputs;
+    loadPair(options.top, options.bottom, options.depth, inputs.top, inputs.bottom, "Top and bottom images");
+    const int width = inputs.top.width, height = inputs.top.height;
+
+    for (const ct::MapOption& map : options.maps) {
+        ct::MapPair pair;
+        pair.name = map.name;
+        pair.kind = map.kind ? *map.kind
+                             : (map.name.find("normal") != std::string::npos ? ct::MapKind::Normal : ct::MapKind::Data);
+        loadPair(map.top, map.bottom, options.depth, pair.top, pair.bottom, "The " + map.name + " maps");
+        checkSize(pair.top, width, height, "The " + map.name + " maps");
+        inputs.maps.push_back(std::move(pair));
+    }
+    if (!options.topHeight.empty() || !options.bottomHeight.empty()) {
+        if (options.topHeight.empty() || options.bottomHeight.empty())
+            throw ct::UsageError("--top-height and --bottom-height must be given together");
+        ct::Image topHeight = ct::loadImage(options.topHeight, 1, 16);
+        ct::Image bottomHeight = ct::loadImage(options.bottomHeight, 1, 16);
+        checkSize(topHeight, width, height, "The top height map");
+        checkSize(bottomHeight, width, height, "The bottom height map");
+        inputs.topHeight = ct::heightMap(topHeight);
+        inputs.bottomHeight = ct::heightMap(bottomHeight);
+        if (settings.height <= 0.0)
+            std::cerr << "Warning: height maps are only used with --height above 0" << std::endl;
     }
 
     std::vector<std::string> warnings;
-    ct::GradientParams params = ct::resolveSettings(settings, top.width, top.height, warnings);
+    ct::GradientParams params = ct::resolveSettings(settings, width, height, warnings);
+    if (settings.dither == ct::Dither::Ordered && (width % 8 != 0 || height % 8 != 0))
+        warnings.push_back("ordered dithering only lines up across tiles when the tile size is a multiple of 8");
     for (const std::string& warning : warnings)
         std::cerr << "Warning: " << warning << std::endl;
 
@@ -122,23 +167,34 @@ int run(int argc, char* argv[]) {
         generation.kind = layout.kind;
         generation.variants = options.variants;
         generation.colorSpace = settings.colorSpace;
-        const ct::TileSet set = ct::generateTileSet(top, bottom, generation);
+        generation.weights = ct::weightOptions(settings);
+        const ct::TileSet set = ct::generateTileSet(inputs, generation);
 
         const fs::path output = withSuffix(options.output, sheet, options.count);
-        ct::savePng(ct::composeSheet(set, options.layout), output);
-        std::cout << "Wrote " << output.string() << " (seed " << generation.seed << ")" << std::endl;
+        std::cout << "Seed " << generation.seed << std::endl;
 
-        if (options.split) {
-            const std::vector<ct::SheetCell> cells = ct::sheetCells(set, options.layout);
+        // Every layer: colour, extra maps, and the mask if asked for
+        std::vector<std::pair<int, fs::path>> layers = {{0, output}};
+        for (size_t m = 0; m < set.mapNames.size(); ++m)
+            layers.emplace_back((int)m + 1, appendToStem(output, "_" + set.mapNames[m]));
+        if (options.mask)
+            layers.emplace_back(ct::MASK_LAYER, appendToStem(output, "_mask"));
+
+        const std::vector<ct::SheetCell> cells = ct::sheetCells(set, options.layout);
+        for (const auto& [layer, path] : layers) {
+            ct::savePng(ct::composeSheet(set, options.layout, layer), path);
+            std::cout << "Wrote " << path.string() << std::endl;
+            if (!options.split)
+                continue;
             const int digits = cells.size() > 100 ? 3 : 2;
             for (const ct::SheetCell& cell : cells) {
                 if (cell.id == ct::NO_TILE)
                     continue;
                 char suffix[16];
                 std::snprintf(suffix, sizeof suffix, "_%0*d", digits, cell.index);
-                ct::savePng(set.image(cell.id, cell.variant), appendToStem(output, suffix));
+                ct::savePng(set.layerImage(cell.id, cell.variant, layer), appendToStem(path, suffix));
             }
-            std::cout << "Wrote each tile as " << appendToStem(output, "_<n>").string() << std::endl;
+            std::cout << "Wrote each tile as " << appendToStem(path, "_<n>").string() << std::endl;
         }
         if (!options.preview.empty()) {
             fs::path preview = withSuffix(options.preview, sheet, options.count);

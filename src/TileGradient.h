@@ -53,7 +53,7 @@ struct GradientParams {
     int width = 0;            ///< tile width in pixels
     int height = 0;           ///< tile height in pixels
     double seam = 0.5;        ///< where seams cross tile edges, measured from the top-texture corner
-    double blend = 0.08;      ///< distance from the seam at which blending reaches the pure texture
+    double blend = 0.08;      ///< distance from the seam at which blending reaches the pure texture; 0 = hard edge
     double roughness = 0.09;  ///< typical deviation of the seam from a smooth line or arc
     int samples = 0;          ///< seam samples across one tile length; 0 picks one per pixel
     CurveStyle style = CurveStyle::Walk;

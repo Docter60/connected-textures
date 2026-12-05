@@ -46,6 +46,8 @@ struct Settings {
     int octaves = 4;
     DiagonalConnect diagonals = DiagonalConnect::Top;
     ColorSpace colorSpace = ColorSpace::Linear;
+    double height = 0.0;
+    Dither dither = Dither::None;
 };
 
 
@@ -78,6 +80,10 @@ void loadSettingsFile(Settings& settings, const fs::path& path);
  * @throws std::runtime_error if the file cannot be written
  */
 void writeSettingsFile(const Settings& settings, const fs::path& path);
+
+
+/** The height blending and dithering settings */
+WeightOptions weightOptions(const Settings& settings);
 
 
 /**

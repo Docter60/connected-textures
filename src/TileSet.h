@@ -31,6 +31,28 @@ enum class TileKind {
 /** A sheet cell that holds no tile */
 constexpr int NO_TILE = -1;
 
+/** Layer number of the weight mask in composeSheet and TileSet::layerImage */
+constexpr int MASK_LAYER = -1;
+
+
+/** An extra pair of texture maps (normal, height, roughness...) blended like the colour textures */
+struct MapPair {
+    std::string name;
+    MapKind kind = MapKind::Data;
+    Image top, bottom;
+};
+
+
+/**
+ * Everything a tile set is made from. All images must be the same size.
+ */
+struct TileSetInputs {
+    Image top, bottom;          ///< colour textures, same channel count and depth
+    std::vector<MapPair> maps;  ///< extra layers; each pair has its own channel count and depth
+    HeightMap topHeight;        ///< used for height blending; empty = the top texture's brightness
+    HeightMap bottomHeight;     ///< likewise for the bottom texture
+};
+
 
 struct TileSetOptions {
     GradientParams params;   ///< validated; width and height must match the textures
@@ -38,6 +60,7 @@ struct TileSetOptions {
     TileKind kind = TileKind::Corner;
     int variants = 1;        ///< independently generated versions of every tile
     ColorSpace colorSpace = ColorSpace::Linear;
+    WeightOptions weights;   ///< height blending and dithering
 };
 
 
@@ -54,22 +77,33 @@ public:
     int depth = 8;
     /** The tile ids in every variant */
     std::vector<int> ids;
+    /** Names of the extra map layers; layer i + 1 is maps[i] */
+    std::vector<std::string> mapNames;
 
     bool has(int id) const { return id >= 0 && id < (int)slot_.size() && slot_[id] >= 0; }
 
-    /** The tile's image; layer 0 is the colour texture */
-    const Image& image(int id, int variant = 0) const { return images_[index(id, variant)]; }
+    /** The tile's colour image */
+    const Image& image(int id, int variant = 0) const { return layers_[0][index(id, variant)]; }
+
+    /** The tile's image in a layer: 0 = colour, 1.. = extra maps */
+    const Image& image(int id, int variant, int layer) const { return layers_.at(layer)[index(id, variant)]; }
+
+    /** A layer image, or the weight mask for MASK_LAYER */
+    Image layerImage(int id, int variant, int layer) const;
+
+    /** Number of layers: colour plus extra maps */
+    int layerCount() const { return (int)layers_.size(); }
 
     /** Weight of the bottom texture per pixel: 0 = top, 1 = bottom */
     const Gradient& weights(int id, int variant = 0) const { return weights_[index(id, variant)]; }
 
 private:
-    friend TileSet generateTileSet(const Image&, const Image&, const TileSetOptions&);
+    friend TileSet generateTileSet(const TileSetInputs&, const TileSetOptions&);
     size_t index(int id, int variant) const;
 
     std::vector<int> slot_; ///< position of each id in ids, or -1
     std::vector<Gradient> weights_;
-    std::vector<Image> images_;
+    std::vector<std::vector<Image>> layers_;
 };
 
 
@@ -79,6 +113,9 @@ private:
  *
  * @throws std::invalid_argument if the textures and options do not fit together
  */
+TileSet generateTileSet(const TileSetInputs& inputs, const TileSetOptions& options);
+
+/** Generates a tile set from colour textures alone */
 TileSet generateTileSet(const Image& top, const Image& bottom, const TileSetOptions& options);
 
 
@@ -156,8 +193,10 @@ std::vector<SheetCell> sheetCells(const TileSet& set, Layout layout);
 
 /**
  * Arranges the tiles in a sheet. Cells without a tile are left zero (transparent or black).
+ *
+ * @param layer 0 for the colour textures, 1.. for extra maps, MASK_LAYER for the weight mask
  */
-Image composeSheet(const TileSet& set, Layout layout);
+Image composeSheet(const TileSet& set, Layout layout, int layer = 0);
 
 
 /**

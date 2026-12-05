@@ -79,6 +79,15 @@ if(BUILD_TESTING)
     add_test(NAME cli_rejects_variants_for_legacy
              COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/x.png --variants 2 --layout legacy)
     add_test(NAME cli_depth16 COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/depth16.png --seed 1 --depth 16)
+    add_test(NAME cli_maps_and_mask
+             COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/maps.png --seed 1 --mask --split
+                     --map normal=${CMAKE_CURRENT_SOURCE_DIR}/test/white128.png,${CMAKE_CURRENT_SOURCE_DIR}/test/black128.png
+                     --map rough:data=${CMAKE_CURRENT_SOURCE_DIR}/test/black128.png,${CMAKE_CURRENT_SOURCE_DIR}/test/white128.png)
+    add_test(NAME cli_pixel_art COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/pixel.png --blend 0.1 --dither ordered)
+    add_test(NAME cli_height_maps
+             COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/height.png --height 0.5
+                     --top-height ${CMAKE_CURRENT_SOURCE_DIR}/test/white128.png
+                     --bottom-height ${CMAKE_CURRENT_SOURCE_DIR}/test/black128.png)
     add_test(NAME cli_help COMMAND ct --help)
     add_test(NAME cli_rejects_missing_image COMMAND ct -t missing.png -b missing.png -o ${CT_TEST_OUT}/x.png)
     add_test(NAME cli_rejects_unknown_option COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/x.png --bogus 1)
