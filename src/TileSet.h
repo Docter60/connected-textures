@@ -7,6 +7,7 @@
 
 #include <array>
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -150,6 +151,11 @@ struct TileSetOptions {
      */
     int patches = 0;
     double patchSize = 0.3; ///< largest patch diameter, in tile lengths
+    /**
+     * Corner tiles: seeds for single tiles by id, in place of `seed`, to reroll a tile or to keep
+     * it while the rest change. Crossings do not depend on seeds, so the tiles still join.
+     */
+    std::map<int, uint64_t> tileSeeds;
 };
 
 

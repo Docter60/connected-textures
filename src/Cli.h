@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <optional>
 #include <ostream>
 #include <stdexcept>
@@ -66,6 +67,7 @@ struct CliOptions {
     fs::path json;      ///< sheet description to write
     fs::path edgeTexture;  ///< texture for the band along the seams
     fs::path cliffTexture; ///< texture for cliff walls
+    std::map<int, uint64_t> tileSeeds; ///< --tile-seed: seeds of single tiles by id
     fs::path topHeight;
     fs::path bottomHeight;
     std::vector<fs::path> heights; ///< height maps given with --heights, one per terrain

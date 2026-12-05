@@ -1487,6 +1487,41 @@ void testPatches() {
 }
 
 
+void testTileSeeds() {
+    const int size = 32;
+    const Image white = solidImage(size, size, {255}), black = solidImage(size, size, {0});
+    TileSetOptions options;
+    options.params = makeParams(size, size);
+    options.seed = 5;
+    options.variants = 2;
+    const TileSet base = generateTileSet(white, black, options);
+    options.tileSeeds = {{6, 99}};
+    const TileSet rerolled = generateTileSet(white, black, options);
+    options.tileSeeds.clear();
+    options.seed = 99;
+    const TileSet other = generateTileSet(white, black, options);
+
+    // Only the rerolled tile changes, into the tile that its seed gives
+    bool othersKept = true;
+    for (int id : base.ids)
+        if (id != 6)
+            othersKept = othersKept && rerolled.image(id, 1).pixels == base.image(id, 1).pixels;
+    CHECK(othersKept);
+    CHECK(rerolled.image(6, 1).pixels != base.image(6, 1).pixels && rerolled.image(6, 1).pixels == other.image(6, 1).pixels);
+
+    options.tileSeeds = {{16, 1}};
+    CHECK(throws<std::invalid_argument>([&] { generateTileSet(white, black, options); }));
+    options.tileSeeds = {{6, 1}};
+    options.kind = TileKind::Blob;
+    CHECK(throws<std::invalid_argument>([&] { generateTileSet(white, black, options); }));
+
+    CliOptions o = parse({"-t", "a.png", "-b", "b.png", "-o", "o.png", "--tile-seed", "6=42,9=7", "--tile-seed", "3=1"});
+    CHECK(o.tileSeeds.size() == 3 && o.tileSeeds[6] == 42 && o.tileSeeds[9] == 7 && o.tileSeeds[3] == 1);
+    for (const char* bad : {"6", "6=", "x=1", "6=-1", "6=1,"})
+        CHECK_MSG(throws<UsageError>([&] { parse({"-t", "a.png", "-b", "b.png", "-o", "o.png", "--tile-seed", bad}); }), bad);
+}
+
+
 void testRenderedMapIsSeamless() {
     const int size = 32;
     Image white = solidImage(size, size, {255}), black = solidImage(size, size, {0});
@@ -1872,6 +1907,7 @@ int main() {
         {"decorations", testDecorations},
         {"guided seams", testGuidedSeams},
         {"patches", testPatches},
+        {"tile seeds", testTileSeeds},
         {"image round trip", testImageRoundTrip},
         {"png formats", testPngFormats},
         {"convert image", testConvertImage},

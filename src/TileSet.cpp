@@ -331,6 +331,12 @@ TileSet generateTileSet(const TileSetInputs& inputs, const TileSetOptions& optio
         throw std::invalid_argument("follow must be between 0 and 1");
     if (options.follow > 0.0 && options.kind != TileKind::Corner)
         throw std::invalid_argument("Seams follow the textures in corner tiles only");
+    if (!options.tileSeeds.empty() && options.kind != TileKind::Corner)
+        throw std::invalid_argument("Tile seeds are for corner tiles (blob and path tiles share their quarters)");
+    auto seedOf = [&](int id) {
+        auto found = options.tileSeeds.find(id);
+        return found != options.tileSeeds.end() ? found->second : options.seed;
+    };
     for (const MapLayer& map : inputs.maps) {
         if ((int)map.images.size() != n)
             throw std::invalid_argument("The " + map.name + " maps need an image for every terrain");
@@ -482,6 +488,9 @@ TileSet generateTileSet(const TileSetInputs& inputs, const TileSetOptions& optio
     }
     for (size_t i = 0; i < set.ids.size(); ++i)
         set.slot_[set.ids[i]] = (int)i;
+    for (const auto& entry : options.tileSeeds)
+        if (entry.first < 0 || entry.first >= (int)set.slot_.size() || set.slot_[entry.first] < 0)
+            throw std::invalid_argument("No tile " + std::to_string(entry.first) + " in this tile set for a tile seed");
 
     // Blob tiles are assembled from quarter tiles, generated first for every layer, variant and frame
     const int seamLayers = options.kind != TileKind::Corner ? (set.layered ? n - 1 : 1) : n - 1;
@@ -536,15 +545,15 @@ TileSet generateTileSet(const TileSetInputs& inputs, const TileSetOptions& optio
                         spec.mask |= CORNER_BITS[c];
                 for (int e = 0; e < 4; ++e)
                     spec.crossings[e] = crossingAt(tile.edges[e], frame);
-                std::mt19937_64 rng = original ? tileVariantRng(options.seed, id, variant)
-                                               : layerRng(options.seed, id, variant, t);
+                std::mt19937_64 rng = original ? tileVariantRng(seedOf(id), id, variant)
+                                               : layerRng(seedOf(id), id, variant, t);
                 seams[t - 1] = generateGradient(spec, frameParams(params, frame), rng,
                                                 guides.empty() ? nullptr : &guides[frame][t - 1]);
                 // Plain tiles of terrain p get patches of the terrain below (or above, for the lowest)
                 const int p = tile.corners[0];
                 const bool plainTile = p == tile.corners[1] && p == tile.corners[2] && p == tile.corners[3];
                 if (plainTile && variant > 0 && options.patches > 0 && (p > 0 ? t == p : t == 1)) {
-                    std::mt19937_64 patchRng = layerRng(options.seed, id, variant, PATCH_SALT);
+                    std::mt19937_64 patchRng = layerRng(seedOf(id), id, variant, PATCH_SALT);
                     addPatches(seams[t - 1], params, options.patches, options.patchSize, p > 0, patchRng);
                 }
                 shapeWeights(seams[t - 1], &heights[t], &heights[t - 1], options.weights);

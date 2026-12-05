@@ -369,6 +369,7 @@ int run(int argc, char* argv[]) {
         ct::applyTileSetSettings(settings, width, height, generation);
         generation.decoration.edgeTexture = decorationTextures[0];
         generation.decoration.cliffTexture = decorationTextures[1];
+        generation.tileSeeds = options.tileSeeds;
         const ct::TileSet set = ct::generateTileSet(inputs, generation);
 
         const fs::path output = withSuffix(options.output, sheet, options.count);

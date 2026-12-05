@@ -29,6 +29,9 @@ void printUsage(std::ostream& out) {
            "Options:\n"
            "  -s, --settings <path>    settings file (default: ./settings.txt if it exists)\n"
            "      --seed <n>           random seed; the same seed and settings give the same tiles\n"
+           "      --tile-seed <id>=<n>,...\n"
+           "                           seeds for single corner tiles (ids as in --json or --split\n"
+           "                           file names): reroll a tile, or keep it while --seed changes\n"
            "      --layout <name>      sheet arrangement:\n"
            "                           dual: all 16 corner tiles in a 4x4 grid (default)\n"
            "                           legacy: the original 5x3 sheet (no diagonal tiles)\n"
@@ -291,6 +294,23 @@ CliOptions parseCommandLine(int argc, const char* const argv[]) {
             options.heights = splitPaths(value());
         } else if (name == "json") {
             options.json = value();
+        } else if (name == "tile-seed") {
+            // "id=seed" pairs separated by commas
+            const std::string text = value();
+            std::istringstream in(text);
+            std::string pair;
+            if (text.empty() || text.back() == ',')
+                throw UsageError("--tile-seed needs id=seed pairs, like 6=42,9=7, not \"" + text + "\"");
+            while (std::getline(in, pair, ',')) {
+                const size_t equals = pair.find('=');
+                std::istringstream id(pair.substr(0, equals)), seed(equals == std::string::npos ? "" : pair.substr(equals + 1));
+                int tile;
+                uint64_t tileSeed;
+                if (equals == std::string::npos || !(id >> tile) || !(id >> std::ws).eof() || pair[equals + 1] == '-' ||
+                    !(seed >> tileSeed) || !(seed >> std::ws).eof())
+                    throw UsageError("--tile-seed needs id=seed pairs, like 6=42,9=7, not \"" + text + "\"");
+                options.tileSeeds[tile] = tileSeed;
+            }
         } else if (name == "edge-texture") {
             options.edgeTexture = value();
         } else if (name == "cliff-texture") {
