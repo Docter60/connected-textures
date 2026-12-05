@@ -1,0 +1,117 @@
+/**
+ * @file Blend.cpp
+ *
+ * Blend implementation file
+ */
+#include "Blend.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <stdexcept>
+#include <vector>
+
+namespace ct {
+
+namespace {
+
+double srgbToLinear(double v) {
+    return v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4);
+}
+
+
+/**
+ * Converts stored sample values to floats in [0, 1] and back, for one bit depth and colour space.
+ * Decoding is a table lookup. Encoding to sRGB finds the stored value whose range contains v by
+ * binary search over the range boundaries, which gives the same result as rounding the exact
+ * sRGB curve without evaluating pow per sample.
+ */
+struct SampleCodec {
+    int maxValue = 255;
+    bool linear = false;
+    std::vector<float> toFloat;    ///< by stored value
+    std::vector<float> boundaries; ///< linear: value k encodes everything in [boundaries[k-1], boundaries[k])
+    /** linear: the smallest stored value in each of BUCKETS equal slices of [0, 1] */
+    std::vector<unsigned> bucketStart;
+    static constexpr int BUCKETS = 1 << 16;
+
+    SampleCodec(int depth, bool linear) : maxValue(depth == 16 ? 65535 : 255), linear(linear) {
+        toFloat.resize((size_t)maxValue + 1);
+        for (int i = 0; i <= maxValue; ++i)
+            toFloat[i] = (float)(linear ? srgbToLinear((double)i / maxValue) : (double)i / maxValue);
+        if (linear) {
+            boundaries.resize((size_t)maxValue);
+            for (int k = 0; k < maxValue; ++k)
+                boundaries[k] = (float)srgbToLinear((k + 0.5) / maxValue);
+            bucketStart.resize(BUCKETS);
+            unsigned k = 0;
+            for (int b = 0; b < BUCKETS; ++b) {
+                float start = (float)b / BUCKETS;
+                while (k < (unsigned)maxValue && boundaries[k] <= start)
+                    ++k;
+                bucketStart[b] = k;
+            }
+        }
+    }
+
+    unsigned encode(float v) const {
+        v = std::clamp(v, 0.0f, 1.0f);
+        if (!linear)
+            return (unsigned)std::lround(v * (float)maxValue);
+        // Start at the bucket's first value and step past the few boundaries inside the bucket
+        unsigned k = bucketStart[std::min(BUCKETS - 1, (int)(v * BUCKETS))];
+        while (k < (unsigned)maxValue && boundaries[k] <= v)
+            ++k;
+        return k;
+    }
+
+    static const SampleCodec& get(int depth, bool linear) {
+        static const SampleCodec codecs[4] = {{8, false}, {8, true}, {16, false}, {16, true}};
+        return codecs[(depth == 16 ? 2 : 0) + (linear ? 1 : 0)];
+    }
+};
+
+} // namespace
+
+
+Image blendTile(const Image& top, const Image& bottom, const Gradient& gradient, ColorSpace space) {
+    if (top.width != bottom.width || top.height != bottom.height || top.channels != bottom.channels ||
+        top.depth != bottom.depth)
+        throw std::invalid_argument("blendTile: textures must have the same size, channel count and depth");
+    if (gradient.width != top.width || gradient.height != top.height)
+        throw std::invalid_argument("blendTile: gradient size does not match the textures");
+
+    const int channels = top.channels;
+    const bool hasAlpha = channels == 2 || channels == 4;
+    const int colorChannels = hasAlpha ? channels - 1 : channels;
+    const SampleCodec& color = SampleCodec::get(top.depth, space == ColorSpace::Linear);
+    const SampleCodec& plain = SampleCodec::get(top.depth, false);
+    const size_t pixelBytes = top.bytesPerPixel();
+
+    Image out(top.width, top.height, channels, top.depth);
+    for (int y = 0; y < out.height; ++y) {
+        for (int x = 0; x < out.width; ++x) {
+            const float r = gradient.at(x, y);
+            if (r <= 0.0f || r >= 1.0f) {
+                const unsigned char* src = r <= 0.0f ? top.at(x, y) : bottom.at(x, y);
+                std::memcpy(out.at(x, y), src, pixelBytes);
+                continue;
+            }
+
+            float ta = hasAlpha ? plain.toFloat[top.sample(x, y, channels - 1)] : 1.0f;
+            float ba = hasAlpha ? plain.toFloat[bottom.sample(x, y, channels - 1)] : 1.0f;
+            float alpha = (1.0f - r) * ta + r * ba;
+            for (int c = 0; c < colorChannels; ++c) {
+                float tc = color.toFloat[top.sample(x, y, c)], bc = color.toFloat[bottom.sample(x, y, c)];
+                float mixed = alpha > 0.0f ? ((1.0f - r) * ta * tc + r * ba * bc) / alpha : (1.0f - r) * tc + r * bc;
+                out.setSample(x, y, c, color.encode(mixed));
+            }
+            if (hasAlpha)
+                out.setSample(x, y, channels - 1, plain.encode(alpha));
+        }
+    }
+    return out;
+}
+
+
+} // namespace ct

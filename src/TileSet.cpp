@@ -5,207 +5,195 @@
  */
 #include "TileSet.h"
 
-#include "Parallel.h"
-
 #include <algorithm>
-#include <cmath>
-#include <cstring>
 #include <stdexcept>
-#include <vector>
+
+#include "Parallel.h"
 
 namespace ct {
 
-namespace {
-
-double srgbToLinear(double v) {
-    return v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4);
+size_t TileSet::index(int id, int variant) const {
+    if (!has(id) || variant < 0 || variant >= variants)
+        throw std::out_of_range("TileSet: no tile " + std::to_string(id) + " in variant " + std::to_string(variant));
+    return (size_t)variant * ids.size() + (size_t)slot_[id];
 }
 
 
-/**
- * Converts stored sample values to floats in [0, 1] and back, for one bit depth and colour space.
- * Decoding is a table lookup. Encoding to sRGB finds the stored value whose range contains v by
- * binary search over the range boundaries, which gives the same result as rounding the exact
- * sRGB curve without evaluating pow per sample.
- */
-struct SampleCodec {
-    int maxValue = 255;
-    bool linear = false;
-    std::vector<float> toFloat;    ///< by stored value
-    std::vector<float> boundaries; ///< linear: value k encodes everything in [boundaries[k-1], boundaries[k])
-    /** linear: the smallest stored value in each of BUCKETS equal slices of [0, 1] */
-    std::vector<unsigned> bucketStart;
-    static constexpr int BUCKETS = 1 << 16;
-
-    SampleCodec(int depth, bool linear) : maxValue(depth == 16 ? 65535 : 255), linear(linear) {
-        toFloat.resize((size_t)maxValue + 1);
-        for (int i = 0; i <= maxValue; ++i)
-            toFloat[i] = (float)(linear ? srgbToLinear((double)i / maxValue) : (double)i / maxValue);
-        if (linear) {
-            boundaries.resize((size_t)maxValue);
-            for (int k = 0; k < maxValue; ++k)
-                boundaries[k] = (float)srgbToLinear((k + 0.5) / maxValue);
-            bucketStart.resize(BUCKETS);
-            unsigned k = 0;
-            for (int b = 0; b < BUCKETS; ++b) {
-                float start = (float)b / BUCKETS;
-                while (k < (unsigned)maxValue && boundaries[k] <= start)
-                    ++k;
-                bucketStart[b] = k;
-            }
-        }
-    }
-
-    unsigned encode(float v) const {
-        v = std::clamp(v, 0.0f, 1.0f);
-        if (!linear)
-            return (unsigned)std::lround(v * (float)maxValue);
-        // Start at the bucket's first value and step past the few boundaries inside the bucket
-        unsigned k = bucketStart[std::min(BUCKETS - 1, (int)(v * BUCKETS))];
-        while (k < (unsigned)maxValue && boundaries[k] <= v)
-            ++k;
-        return k;
-    }
-
-    static const SampleCodec& get(int depth, bool linear) {
-        static const SampleCodec codecs[4] = {{8, false}, {8, true}, {16, false}, {16, true}};
-        return codecs[(depth == 16 ? 2 : 0) + (linear ? 1 : 0)];
-    }
-};
-
-} // namespace
-
-
-Image blendTile(const Image& top, const Image& bottom, const Gradient& gradient, ColorSpace space) {
-    if (top.width != bottom.width || top.height != bottom.height || top.channels != bottom.channels ||
-        top.depth != bottom.depth)
-        throw std::invalid_argument("blendTile: textures must have the same size, channel count and depth");
-    if (gradient.width != top.width || gradient.height != top.height)
-        throw std::invalid_argument("blendTile: gradient size does not match the textures");
-
-    const int channels = top.channels;
-    const bool hasAlpha = channels == 2 || channels == 4;
-    const int colorChannels = hasAlpha ? channels - 1 : channels;
-    const SampleCodec& color = SampleCodec::get(top.depth, space == ColorSpace::Linear);
-    const SampleCodec& plain = SampleCodec::get(top.depth, false);
-    const size_t pixelBytes = top.bytesPerPixel();
-
-    Image out(top.width, top.height, channels, top.depth);
-    for (int y = 0; y < out.height; ++y) {
-        for (int x = 0; x < out.width; ++x) {
-            const float r = gradient.at(x, y);
-            if (r <= 0.0f || r >= 1.0f) {
-                const unsigned char* src = r <= 0.0f ? top.at(x, y) : bottom.at(x, y);
-                std::memcpy(out.at(x, y), src, pixelBytes);
-                continue;
-            }
-
-            float ta = hasAlpha ? plain.toFloat[top.sample(x, y, channels - 1)] : 1.0f;
-            float ba = hasAlpha ? plain.toFloat[bottom.sample(x, y, channels - 1)] : 1.0f;
-            float alpha = (1.0f - r) * ta + r * ba;
-            for (int c = 0; c < colorChannels; ++c) {
-                float tc = color.toFloat[top.sample(x, y, c)], bc = color.toFloat[bottom.sample(x, y, c)];
-                float mixed = alpha > 0.0f ? ((1.0f - r) * ta * tc + r * ba * bc) / alpha : (1.0f - r) * tc + r * bc;
-                out.setSample(x, y, c, color.encode(mixed));
-            }
-            if (hasAlpha)
-                out.setSample(x, y, channels - 1, plain.encode(alpha));
-        }
-    }
-    return out;
+std::mt19937_64 tileVariantRng(uint64_t seed, int id, int variant) {
+    if (variant == 0)
+        return tileRng(seed, (unsigned)id);
+    std::seed_seq seq{(uint32_t)seed, (uint32_t)(seed >> 32), (uint32_t)id, (uint32_t)variant};
+    return std::mt19937_64(seq);
 }
 
 
-TileArray generateTiles(const Image& top, const Image& bottom, const GradientParams& params, uint64_t seed,
-                        ColorSpace space) {
+TileSet generateTileSet(const Image& top, const Image& bottom, const TileSetOptions& options) {
     if (top.width != bottom.width || top.height != bottom.height)
         throw std::invalid_argument("Top and bottom images do not share the same dimensions");
     if (top.channels != bottom.channels || top.depth != bottom.depth)
         throw std::invalid_argument("Top and bottom images must have the same channel count and depth");
-    if (params.width != top.width || params.height != top.height)
+    if (options.params.width != top.width || options.params.height != top.height)
         throw std::invalid_argument("Gradient size does not match the images");
+    if (options.variants < 1)
+        throw std::invalid_argument("A tile set needs at least one variant");
 
-    TileArray tiles;
-    parallelFor(TILE_COUNT, [&](int mask) {
-        std::mt19937_64 rng = tileRng(seed, (unsigned)mask);
-        tiles[mask] = blendTile(top, bottom, generateGradient((unsigned)mask, params, rng), space);
+    TileSet set;
+    set.kind = options.kind;
+    set.variants = options.variants;
+    set.tileWidth = top.width;
+    set.tileHeight = top.height;
+    set.channels = top.channels;
+    set.depth = top.depth;
+    for (int mask = 0; mask < TILE_COUNT; ++mask)
+        set.ids.push_back(mask);
+    set.slot_.assign(TILE_COUNT, -1);
+    for (size_t i = 0; i < set.ids.size(); ++i)
+        set.slot_[set.ids[i]] = (int)i;
+
+    const int perVariant = (int)set.ids.size();
+    const int total = perVariant * options.variants;
+    set.weights_.resize(total);
+    set.images_.resize(total);
+    parallelFor(total, [&](int i) {
+        const int variant = i / perVariant, id = set.ids[i % perVariant];
+        std::mt19937_64 rng = tileVariantRng(options.seed, id, variant);
+        set.weights_[i] = generateGradient((unsigned)id, options.params, rng);
+        set.images_[i] = blendTile(top, bottom, set.weights_[i], options.colorSpace);
     });
-    return tiles;
+    return set;
 }
 
 
 namespace {
 
-struct Placement {
-    int column, row;
-    unsigned mask;
-};
+std::vector<LayoutCell> dualCells() {
+    std::vector<LayoutCell> cells;
+    for (int mask = 0; mask < TILE_COUNT; ++mask)
+        cells.push_back({mask % 4, mask / 4, mask});
+    return cells;
+}
 
-// Tile names refer to where the tile sits around an island of top texture.
-constexpr Placement LEGACY_LAYOUT[] = {
-    {0, 0, CORNER_BR},                         // NW outer corner
-    {1, 0, CORNER_BL | CORNER_BR},             // N edge
-    {2, 0, CORNER_BL},                         // NE outer corner
-    {3, 0, 15u & ~CORNER_BR},                  // NW inner corner
-    {4, 0, 15u & ~CORNER_BL},                  // NE inner corner
-    {0, 1, CORNER_TR | CORNER_BR},             // W edge
-    {1, 1, 15u},                               // top texture
-    {2, 1, CORNER_TL | CORNER_BL},             // E edge
-    {3, 1, 15u & ~CORNER_TR},                  // SW inner corner
-    {4, 1, 15u & ~CORNER_TL},                  // SE inner corner
-    {0, 2, CORNER_TR},                         // SW outer corner
-    {1, 2, CORNER_TL | CORNER_TR},             // S edge
-    {2, 2, CORNER_TL},                         // SE outer corner
-    {3, 2, 0u},                                // bottom texture
+
+// Tile names refer to where the tile sits around an island of top texture
+const std::vector<LayoutCell> LEGACY_CELLS = {
+    {0, 0, CORNER_BR},             // NW outer corner
+    {1, 0, CORNER_BL | CORNER_BR}, // N edge
+    {2, 0, CORNER_BL},             // NE outer corner
+    {3, 0, 15 & ~CORNER_BR},       // NW inner corner
+    {4, 0, 15 & ~CORNER_BL},       // NE inner corner
+    {0, 1, CORNER_TR | CORNER_BR}, // W edge
+    {1, 1, 15},                    // top texture
+    {2, 1, CORNER_TL | CORNER_BL}, // E edge
+    {3, 1, 15 & ~CORNER_TR},       // SW inner corner
+    {4, 1, 15 & ~CORNER_TL},       // SE inner corner
+    {0, 2, CORNER_TR},             // SW outer corner
+    {1, 2, CORNER_TL | CORNER_TR}, // S edge
+    {2, 2, CORNER_TL},             // SE outer corner
+    {3, 2, 0},                     // bottom texture
 };
 
 } // namespace
 
 
-Image composeSheet(const TileArray& tiles, Layout layout) {
-    const int w = tiles[0].width, h = tiles[0].height;
-    if (layout == Layout::Dual) {
-        Image sheet(w * 4, h * 4, tiles[0].channels, tiles[0].depth);
-        for (int mask = 0; mask < TILE_COUNT; ++mask)
-            sheet.blit(tiles[mask], (mask % 4) * w, (mask / 4) * h);
-        return sheet;
+const std::vector<LayoutInfo>& layouts() {
+    static const std::vector<LayoutInfo> all = {
+        {Layout::Dual, "dual", TileKind::Corner, 4, 4, true, dualCells()},
+        {Layout::Legacy, "legacy", TileKind::Corner, 5, 3, false, LEGACY_CELLS},
+    };
+    return all;
+}
+
+
+const LayoutInfo& layoutInfo(Layout layout) {
+    for (const LayoutInfo& info : layouts())
+        if (info.layout == layout)
+            return info;
+    throw std::logic_error("layoutInfo: unknown layout");
+}
+
+
+std::optional<Layout> findLayout(const std::string& name) {
+    for (const LayoutInfo& info : layouts())
+        if (name == info.name)
+            return info.layout;
+    return std::nullopt;
+}
+
+
+std::vector<SheetCell> sheetCells(const TileSet& set, Layout layout) {
+    const LayoutInfo& info = layoutInfo(layout);
+    if (info.kind != set.kind)
+        throw std::invalid_argument(std::string("The ") + info.name + " layout needs a different kind of tile set");
+    if (set.variants > 1 && !info.variants)
+        throw std::invalid_argument(std::string("The ") + info.name + " layout cannot hold several variants");
+
+    std::vector<SheetCell> cells;
+    for (int variant = 0; variant < set.variants; ++variant) {
+        for (size_t i = 0; i < info.cells.size(); ++i) {
+            const LayoutCell& c = info.cells[i];
+            cells.push_back({c.column + variant * info.columns, c.row,
+                             variant * (int)info.cells.size() + (int)i, c.id, variant});
+        }
     }
-    Image sheet(w * 5, h * 3, tiles[0].channels, tiles[0].depth);
-    for (const Placement& p : LEGACY_LAYOUT)
-        sheet.blit(tiles[p.mask], p.column * w, p.row * h);
+    return cells;
+}
+
+
+Image composeSheet(const TileSet& set, Layout layout) {
+    const LayoutInfo& info = layoutInfo(layout);
+    const int w = set.tileWidth, h = set.tileHeight;
+    Image sheet(w * info.columns * set.variants, h * info.rows, set.channels, set.depth);
+    for (const SheetCell& cell : sheetCells(set, layout)) {
+        if (cell.id != NO_TILE)
+            sheet.blit(set.image(cell.id, cell.variant), cell.column * w, cell.row * h);
+    }
     return sheet;
 }
 
 
-Image renderMap(const TileArray& tiles, const std::vector<std::string>& corners) {
-    if (corners.size() < 2 || corners[0].size() < 2)
-        throw std::invalid_argument("renderMap: the corner grid must be at least 2x2");
-    for (const std::string& row : corners) {
-        if (row.size() != corners[0].size())
-            throw std::invalid_argument("renderMap: corner rows must all be the same length");
-    }
+namespace {
 
+/** A well-mixed hash of a map position, for picking variants */
+uint32_t positionHash(size_t column, size_t row) {
+    uint64_t v = column * 0x9E3779B97F4A7C15ull ^ (row + 0x632BE59BD9B4E019ull) * 0xC2B2AE3D27D4EB4Full;
+    v ^= v >> 31;
+    v *= 0xBF58476D1CE4E5B9ull;
+    v ^= v >> 29;
+    return (uint32_t)v;
+}
+
+} // namespace
+
+
+Image renderMap(const TileSet& set, const std::vector<std::string>& grid) {
+    if (grid.size() < 2 || grid[0].size() < 2)
+        throw std::invalid_argument("renderMap: the grid must be at least 2x2");
+    for (const std::string& row : grid) {
+        if (row.size() != grid[0].size())
+            throw std::invalid_argument("renderMap: grid rows must all be the same length");
+    }
     auto isTop = [&](size_t column, size_t row) {
-        char c = corners[row][column];
+        char c = grid[row][column];
         return c != '.' && c != ' ';
     };
 
-    const int w = tiles[0].width, h = tiles[0].height;
-    const size_t columns = corners[0].size() - 1, rows = corners.size() - 1;
-    Image map(w * (int)columns, h * (int)rows, tiles[0].channels, tiles[0].depth);
+    const int w = set.tileWidth, h = set.tileHeight;
+    const size_t columns = grid[0].size() - 1, rows = grid.size() - 1;
+    Image map(w * (int)columns, h * (int)rows, set.channels, set.depth);
     for (size_t row = 0; row < rows; ++row) {
         for (size_t column = 0; column < columns; ++column) {
-            unsigned mask = (isTop(column, row) ? CORNER_TL : 0u) | (isTop(column + 1, row) ? CORNER_TR : 0u) |
-                            (isTop(column, row + 1) ? CORNER_BL : 0u) | (isTop(column + 1, row + 1) ? CORNER_BR : 0u);
-            map.blit(tiles[mask], (int)column * w, (int)row * h);
+            int mask = (isTop(column, row) ? CORNER_TL : 0) | (isTop(column + 1, row) ? CORNER_TR : 0) |
+                       (isTop(column, row + 1) ? CORNER_BL : 0) | (isTop(column + 1, row + 1) ? CORNER_BR : 0);
+            int variant = (int)(positionHash(column, row) % (uint32_t)set.variants);
+            map.blit(set.image(mask, variant), (int)column * w, (int)row * h);
         }
     }
     return map;
 }
 
 
-Image renderPreview(const TileArray& tiles) {
-    static const std::vector<std::string> corners = {
+Image renderPreview(const TileSet& set) {
+    static const std::vector<std::string> grid = {
         ".............",
         "..XXXXX......",
         ".XXXXXXX..X..",
@@ -216,7 +204,7 @@ Image renderPreview(const TileArray& tiles) {
         "...X.........",
         ".............",
     };
-    return renderMap(tiles, corners);
+    return renderMap(set, grid);
 }
 
 } // namespace ct

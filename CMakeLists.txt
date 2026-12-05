@@ -31,6 +31,7 @@ target_compile_options(miniz PRIVATE $<IF:$<C_COMPILER_ID:MSVC>,/W0,-w>)
 
 # Everything except main(), shared by the executable and the tests
 add_library(ct_core STATIC
+    src/Blend.cpp
     src/Cli.cpp
     src/Image.cpp
     src/Settings.cpp
@@ -72,12 +73,17 @@ if(BUILD_TESTING)
     add_test(NAME cli_legacy_settings_and_layout
              COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/legacy.png --seed 1 --layout legacy
                      -s ${CMAKE_CURRENT_SOURCE_DIR}/test/legacy_settings.txt)
-    add_test(NAME cli_variants COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/variant.png --count 2 --curve wave)
+    add_test(NAME cli_count COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/count.png --count 2 --curve wave)
+    add_test(NAME cli_variants COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/variants.png --variants 3 --split
+                                       --preview ${CT_TEST_OUT}/variants_preview.png)
+    add_test(NAME cli_rejects_variants_for_legacy
+             COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/x.png --variants 2 --layout legacy)
     add_test(NAME cli_depth16 COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/depth16.png --seed 1 --depth 16)
     add_test(NAME cli_help COMMAND ct --help)
     add_test(NAME cli_rejects_missing_image COMMAND ct -t missing.png -b missing.png -o ${CT_TEST_OUT}/x.png)
     add_test(NAME cli_rejects_unknown_option COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/x.png --bogus 1)
     add_test(NAME cli_rejects_bad_setting COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/x.png --seam 1.5)
     set_tests_properties(cli_rejects_missing_image cli_rejects_unknown_option cli_rejects_bad_setting
+                     cli_rejects_variants_for_legacy
                          PROPERTIES WILL_FAIL TRUE)
 endif()

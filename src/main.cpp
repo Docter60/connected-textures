@@ -110,26 +110,39 @@ int run(int argc, char* argv[]) {
             throw std::runtime_error("Preview directory " + previewDir.string() + " does not exist");
     }
 
-    const uint64_t firstSeed = options.seed ? *options.seed : randomSeed();
-    for (int variant = 1; variant <= options.count; ++variant) {
-        const uint64_t seed = firstSeed + (uint64_t)(variant - 1);
-        const fs::path output = withSuffix(options.output, variant, options.count);
-        ct::TileArray tiles = ct::generateTiles(top, bottom, params, seed, settings.colorSpace);
+    const ct::LayoutInfo& layout = ct::layoutInfo(options.layout);
+    if (options.variants > 1 && !layout.variants)
+        throw ct::UsageError(std::string("The ") + layout.name + " layout cannot hold several variants");
 
-        ct::savePng(ct::composeSheet(tiles, options.layout), output);
-        std::cout << "Wrote " << output.string() << " (seed " << seed << ")" << std::endl;
+    const uint64_t firstSeed = options.seed ? *options.seed : randomSeed();
+    for (int sheet = 1; sheet <= options.count; ++sheet) {
+        ct::TileSetOptions generation;
+        generation.params = params;
+        generation.seed = firstSeed + (uint64_t)(sheet - 1);
+        generation.kind = layout.kind;
+        generation.variants = options.variants;
+        generation.colorSpace = settings.colorSpace;
+        const ct::TileSet set = ct::generateTileSet(top, bottom, generation);
+
+        const fs::path output = withSuffix(options.output, sheet, options.count);
+        ct::savePng(ct::composeSheet(set, options.layout), output);
+        std::cout << "Wrote " << output.string() << " (seed " << generation.seed << ")" << std::endl;
 
         if (options.split) {
-            for (int mask = 0; mask < ct::TILE_COUNT; ++mask) {
-                char suffix[8];
-                std::snprintf(suffix, sizeof suffix, "_%02d", mask);
-                ct::savePng(tiles[mask], appendToStem(output, suffix));
+            const std::vector<ct::SheetCell> cells = ct::sheetCells(set, options.layout);
+            const int digits = cells.size() > 100 ? 3 : 2;
+            for (const ct::SheetCell& cell : cells) {
+                if (cell.id == ct::NO_TILE)
+                    continue;
+                char suffix[16];
+                std::snprintf(suffix, sizeof suffix, "_%0*d", digits, cell.index);
+                ct::savePng(set.image(cell.id, cell.variant), appendToStem(output, suffix));
             }
-            std::cout << "Wrote " << ct::TILE_COUNT << " tiles as " << appendToStem(output, "_<mask>").string() << std::endl;
+            std::cout << "Wrote each tile as " << appendToStem(output, "_<n>").string() << std::endl;
         }
         if (!options.preview.empty()) {
-            fs::path preview = withSuffix(options.preview, variant, options.count);
-            ct::savePng(ct::renderPreview(tiles), preview);
+            fs::path preview = withSuffix(options.preview, sheet, options.count);
+            ct::savePng(ct::renderPreview(set), preview);
             std::cout << "Wrote preview " << preview.string() << std::endl;
         }
     }

@@ -5,6 +5,7 @@
  */
 #include "Cli.h"
 
+#include <optional>
 #include <sstream>
 
 #include "Settings.h"
@@ -27,7 +28,9 @@ void printUsage(std::ostream& out) {
            "      --layout <dual|legacy>\n"
            "                           dual: all 16 tiles in a 4x4 grid by corner mask (default)\n"
            "                           legacy: the original 5x3 sheet (no diagonal tiles)\n"
-           "      --count <n>          generate n variants with consecutive seeds, written as\n"
+           "      --variants <n>       generate n versions of every tile into the same sheet,\n"
+           "                           side by side; a map can mix them to hide repetition\n"
+           "      --count <n>          generate n sheets with consecutive seeds, written as\n"
            "                           <output>_1.png, <output>_2.png, ...\n"
            "      --depth <8|16>       bits per sample of the output (default: as the inputs)\n"
            "      --split             also write each tile to its own file, <output>_<mask>.png\n"
@@ -114,21 +117,23 @@ CliOptions parseCommandLine(int argc, const char* const argv[]) {
             options.writeSettings = value();
         } else if (name == "layout") {
             std::string text = value();
-            if (text == "dual")
-                options.layout = Layout::Dual;
-            else if (text == "legacy")
-                options.layout = Layout::Legacy;
-            else
-                throw UsageError("--layout must be \"dual\" or \"legacy\", not \"" + text + "\"");
+            std::optional<Layout> layout = findLayout(text);
+            if (!layout) {
+                std::string names;
+                for (const LayoutInfo& info : layouts())
+                    names += std::string(names.empty() ? "" : ", ") + info.name;
+                throw UsageError("--layout must be one of " + names + ", not \"" + text + "\"");
+            }
+            options.layout = *layout;
         } else if (name == "preview") {
             options.preview = value();
-        } else if (name == "count") {
+        } else if (name == "count" || name == "variants") {
             std::string text = value();
             std::istringstream in(text);
             int count;
             if (!(in >> count) || !(in >> std::ws).eof() || count < 1)
-                throw UsageError("--count needs a whole number of at least 1, not \"" + text + "\"");
-            options.count = count;
+                throw UsageError("--" + name + " needs a whole number of at least 1, not \"" + text + "\"");
+            (name == "count" ? options.count : options.variants) = count;
         } else if (name == "depth") {
             std::string text = value();
             if (text == "8" || text == "16")

@@ -153,6 +153,17 @@ Gradient constantGradient(int width, int height, float value) {
 }
 
 
+TileSet makeSet(const Image& top, const Image& bottom, const GradientParams& params, uint64_t seed,
+                ColorSpace space = ColorSpace::Linear, int variants = 1) {
+    TileSetOptions options;
+    options.params = params;
+    options.seed = seed;
+    options.colorSpace = space;
+    options.variants = variants;
+    return generateTileSet(top, bottom, options);
+}
+
+
 CliOptions parse(std::vector<std::string> args) {
     args.insert(args.begin(), "ct");
     std::vector<const char*> argv;
@@ -240,13 +251,13 @@ void testSeamCrossesAtSeamDistance() {
 void testDeterminism() {
     Image top = noiseImage(32, 32, 3, 1), bottom = noiseImage(32, 32, 3, 2);
     GradientParams params = makeParams(32, 32);
-    TileArray a = generateTiles(top, bottom, params, 99);
-    TileArray b = generateTiles(top, bottom, params, 99);
-    TileArray c = generateTiles(top, bottom, params, 100);
+    TileSet a = makeSet(top, bottom, params, 99);
+    TileSet b = makeSet(top, bottom, params, 99);
+    TileSet c = makeSet(top, bottom, params, 100);
     bool same = true, differs = false;
     for (int m = 0; m < TILE_COUNT; ++m) {
-        same = same && a[m].pixels == b[m].pixels;
-        differs = differs || a[m].pixels != c[m].pixels;
+        same = same && a.image(m).pixels == b.image(m).pixels;
+        differs = differs || a.image(m).pixels != c.image(m).pixels;
     }
     CHECK(same);
     CHECK(differs);
@@ -267,22 +278,46 @@ void testGeneratedSizes() {
         }
         validateParams(params);
         Image top = noiseImage(w, h, 4, 3), bottom = noiseImage(w, h, 4, 4);
-        TileArray tiles = generateTiles(top, bottom, params, 5);
-        for (const Image& t : tiles)
-            CHECK(t.width == w && t.height == h && t.channels == 4);
-        Image dual = composeSheet(tiles, Layout::Dual);
+        TileSet set = makeSet(top, bottom, params, 5);
+        for (int id : set.ids)
+            CHECK(set.image(id).width == w && set.image(id).height == h && set.image(id).channels == 4);
+        Image dual = composeSheet(set, Layout::Dual);
         CHECK(dual.width == 4 * w && dual.height == 4 * h);
-        Image legacy = composeSheet(tiles, Layout::Legacy);
+        Image legacy = composeSheet(set, Layout::Legacy);
         CHECK(legacy.width == 5 * w && legacy.height == 3 * h);
     }
 }
 
 
+void testVariants() {
+    Image top = noiseImage(32, 32, 3, 1), bottom = noiseImage(32, 32, 3, 2);
+    GradientParams params = makeParams(32, 32);
+    TileSet one = makeSet(top, bottom, params, 7);
+    TileSet three = makeSet(top, bottom, params, 7, ColorSpace::Linear, 3);
+    bool firstMatches = true, othersDiffer = true;
+    for (int m = 0; m < TILE_COUNT; ++m) {
+        firstMatches = firstMatches && three.image(m, 0).pixels == one.image(m).pixels;
+        if (m != 0 && m != 15) // the plain tiles are the same in every variant
+            othersDiffer = othersDiffer && three.image(m, 1).pixels != three.image(m, 2).pixels;
+    }
+    CHECK(firstMatches);
+    CHECK(othersDiffer);
+
+    Image sheet = composeSheet(three, Layout::Dual);
+    CHECK(sheet.width == 3 * 4 * 32 && sheet.height == 4 * 32);
+    std::vector<SheetCell> cells = sheetCells(three, Layout::Dual);
+    CHECK(cells.size() == 48);
+    CHECK(cells[17].variant == 1 && cells[17].id == 1 && cells[17].column == 5 && cells[17].index == 17);
+    CHECK(throws<std::invalid_argument>([&] { composeSheet(three, Layout::Legacy); }));
+    CHECK(throws<std::out_of_range>([&] { three.image(3, 3); }));
+}
+
+
 void testBaseTilesAreExactCopies() {
     Image top = noiseImage(24, 24, 3, 10), bottom = noiseImage(24, 24, 3, 11);
-    TileArray tiles = generateTiles(top, bottom, makeParams(24, 24), 1);
-    CHECK(tiles[15].pixels == top.pixels);
-    CHECK(tiles[0].pixels == bottom.pixels);
+    TileSet set = makeSet(top, bottom, makeParams(24, 24), 1);
+    CHECK(set.image(15).pixels == top.pixels);
+    CHECK(set.image(0).pixels == bottom.pixels);
 }
 
 
@@ -341,7 +376,7 @@ void testRenderedMapIsSeamless() {
     const int size = 32;
     Image white = solidImage(size, size, {255}), black = solidImage(size, size, {0});
     GradientParams params = makeParams(size, size);
-    TileArray tiles = generateTiles(white, black, params, 2024, ColorSpace::Srgb);
+    TileSet tiles = makeSet(white, black, params, 2024, ColorSpace::Srgb, 3);
 
     std::mt19937 rng(3);
     std::vector<std::string> corners(13, std::string(17, '.'));
@@ -578,6 +613,8 @@ void testCommandLine() {
     CHECK(throws<UsageError>([] { parse({"--seed", "12ab"}); }));
     CHECK(throws<UsageError>([] { parse({"--count", "0"}); }));
     CHECK(throws<UsageError>([] { parse({"--layout", "grid"}); }));
+    CHECK(parse({"--variants", "4"}).variants == 4);
+    CHECK(throws<UsageError>([] { parse({"--variants", "0"}); }));
     CHECK(throws<UsageError>([] { parse({"--split=yes"}); }));
     CHECK(parse({"--depth", "16"}).depth == 16);
     CHECK(throws<UsageError>([] { parse({"--depth", "12"}); }));
@@ -594,6 +631,7 @@ int main() {
         {"determinism", testDeterminism},
         {"generated sizes", testGeneratedSizes},
         {"base tiles are exact copies", testBaseTilesAreExactCopies},
+        {"variants", testVariants},
         {"validate params", testValidateParams},
         {"blending", testBlending},
         {"rendered map is seamless", testRenderedMapIsSeamless},
