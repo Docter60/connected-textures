@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -969,6 +970,96 @@ void testCommandLine() {
     CHECK(throws<UsageError>([] { parse({"--depth", "12"}); }));
 }
 
+/** A smooth, deterministic test texture; `flip` gives a different one */
+Image patternImage(int size, int channels, int depth, bool flip) {
+    Image image(size, size, channels, depth);
+    const unsigned max = (unsigned)image.maxValue();
+    for (int y = 0; y < size; ++y) {
+        for (int x = 0; x < size; ++x) {
+            double u = (double)x / (size - 1), v = (double)y / (size - 1);
+            double values[4] = {flip ? 1.0 - u : u, flip ? v * 0.5 : 1.0 - v, 0.5 + 0.5 * std::sin(6.0 * (u + v)), 1.0};
+            for (int c = 0; c < channels; ++c)
+                image.setSample(x, y, c, (unsigned)std::lround(values[c] * max));
+        }
+    }
+    return image;
+}
+
+
+/**
+ * Compares sheets with reference images in test/golden, so unintended changes to the output are
+ * caught. Run with CT_UPDATE_GOLDEN=1 to write the references after an intended change. Other
+ * platforms' maths libraries may round a few samples differently, so a few small differences
+ * are allowed.
+ */
+void testGoldenImages() {
+    const fs::path folder = fs::path(CT_SOURCE_DIR) / "test" / "golden";
+    const bool update = std::getenv("CT_UPDATE_GOLDEN") != nullptr;
+
+    struct Case {
+        const char* name;
+        Layout layout;
+        int depth;
+        int layer;
+        std::function<void(Settings&)> adjust;
+    };
+    const Case cases[] = {
+        {"dual_walk", Layout::Dual, 8, 0, [](Settings&) {}},
+        {"dual_wave_hard_edge", Layout::Dual, 8, 0, [](Settings& s) { s.curve = CurveStyle::Wave; s.blend = {0.0, false}; }},
+        {"dual_fractal_mask", Layout::Dual, 8, MASK_LAYER, [](Settings& s) { s.curve = CurveStyle::Fractal; }},
+        {"gamemaker_height", Layout::GameMaker, 8, 0, [](Settings& s) { s.height = 0.5; }},
+        {"blob_dither_16bit", Layout::Blob, 16, 0, [](Settings& s) { s.dither = Dither::Ordered; s.blend = {0.15, false}; }},
+        {"rpgmaker_srgb", Layout::RpgMaker, 8, 0, [](Settings& s) { s.colorSpace = ColorSpace::Srgb; s.roughness = 0.15; }},
+    };
+    for (const Case& c : cases) {
+        Settings settings;
+        c.adjust(settings);
+        std::vector<std::string> warnings;
+        TileSetOptions options;
+        options.params = resolveSettings(settings, 32, 32, warnings);
+        options.seed = 2024;
+        options.kind = layoutInfo(c.layout).kind;
+        options.colorSpace = settings.colorSpace;
+        options.weights = weightOptions(settings);
+        TileSet set = generateTileSet(patternImage(32, 3, c.depth, false), patternImage(32, 3, c.depth, true), options);
+        Image sheet = composeSheet(set, c.layout, c.layer);
+
+        const fs::path path = folder / (std::string(c.name) + ".png");
+        if (update) {
+            fs::create_directories(folder);
+            savePng(sheet, path);
+            std::cout << "  wrote " << path.string() << std::endl;
+            continue;
+        }
+        if (!fs::exists(path)) {
+            CHECK_MSG(false, path.string() << " is missing; run the tests with CT_UPDATE_GOLDEN=1 to create it");
+            continue;
+        }
+        Image golden = loadImage(path);
+        if (golden.width != sheet.width || golden.height != sheet.height || golden.channels != sheet.channels ||
+            golden.depth != sheet.depth) {
+            CHECK_MSG(false, c.name << ": size or format differs from " << path.string());
+            continue;
+        }
+        const unsigned step = sheet.depth == 16 ? 257 : 1;
+        size_t samples = 0, differing = 0, large = 0;
+        for (int y = 0; y < sheet.height; ++y) {
+            for (int x = 0; x < sheet.width; ++x) {
+                for (int ch = 0; ch < sheet.channels; ++ch) {
+                    unsigned a = sheet.sample(x, y, ch), b = golden.sample(x, y, ch);
+                    unsigned diff = a > b ? a - b : b - a;
+                    ++samples;
+                    differing += diff > 0;
+                    large += diff > step;
+                }
+            }
+        }
+        CHECK_MSG(differing <= samples / 50 && large <= samples / 500,
+                  c.name << ": " << differing << " of " << samples << " samples differ from " << path.string() << " ("
+                         << large << " by more than one step)");
+    }
+}
+
 } // namespace
 
 
@@ -985,6 +1076,7 @@ int main() {
         {"gamemaker layouts", testGameMakerLayouts},
         {"rpg maker layouts", testRpgMakerLayouts},
         {"exports", testExports},
+        {"golden images", testGoldenImages},
         {"validate params", testValidateParams},
         {"blending", testBlending},
         {"hard edges and dithering", testHardEdgesAndDithering},
