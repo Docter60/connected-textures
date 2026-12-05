@@ -54,7 +54,7 @@ double uniform01(std::mt19937_64& rng) {
 }
 
 
-/** Standard normal value via Box-Muller, so results match across standard libraries */
+/** Standard normal value via Box-Muller; std::normal_distribution's algorithm varies by library */
 double standardNormal(std::mt19937_64& rng) {
     double u1 = 1.0 - uniform01(rng); // (0, 1], keeps log finite
     double u2 = uniform01(rng);

@@ -93,8 +93,8 @@ Gradient generateGradient(unsigned mask, const GradientParams& params, std::mt19
 
 
 /**
- * Creates the random generator for one tile so results only depend on the seed, not on thread
- * scheduling or platform
+ * Creates the random generator for one tile, so results depend only on the seed and the tile,
+ * not on thread scheduling or the standard library
  */
 std::mt19937_64 tileRng(uint64_t seed, unsigned mask);
 

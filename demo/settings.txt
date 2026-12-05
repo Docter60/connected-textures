@@ -1,14 +1,26 @@
-The parser only looks for lines with equal signs, so comments can exist.
-Spaces are allowed, but no new line whitespace.
+# Connected textures settings. Lines are "key = value"; text after # is ignored.
+# Lengths are fractions of the tile size (0.5 = half a tile); add "px" for pixels.
 
-The amount of samples the program will use in a walking gradient
-sampleCount = 65
+# Where seams cross tile edges, measured from the top-texture corner
+seam = 0.5
 
-Where the walking gradient will start the halfway seam
-seamHeight = 32
+# Distance from the seam at which blending reaches the pure texture
+blend = 0.08
 
-The reach of the gradient's blending in pixels using euclidean distance
-steepness = 5
+# Typical distance the seam wanders from a smooth line, as a fraction of the tile
+roughness = 0.09
 
-The amplification applied to the walking gradient algorithm
-variance = 3
+# Seam shape: walk (jagged random walk) or wave (smooth summed sine waves)
+curve = walk
+
+# Number of sine waves for curve = wave
+waves = 4
+
+# Seam samples across one tile; 0 uses one per pixel
+samples = 0
+
+# Which texture stays connected through the two diagonal tiles: top or bottom
+diagonals = top
+
+# Colour space for mixing: linear (keeps brightness through transitions) or srgb
+colorspace = linear

@@ -1,14 +1,7 @@
 .vscode/
 .vs/
-bin/
-obj/
-
-/settings.txt
-debug_walking_gradient.png
-
-Makefile
-ct.make
-*.sln
-*.vcxproj
-*vcxproj.user
 build*/
+out/
+
+# Local settings file read by default
+/settings.txt
