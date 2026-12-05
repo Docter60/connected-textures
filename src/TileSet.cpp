@@ -379,7 +379,21 @@ TileSet generateTileSet(const TileSetInputs& inputs, const TileSetOptions& optio
     // Seam crossings: where choice c of `crossings` crosses in frame f
     GradientParams params = options.params;
     params.spread = std::max(params.spread, (options.crossings > 1 ? options.crossingSpread : 0.0) + options.tide);
+    const Decoration& decoration = options.decoration;
+    if (decoration.any()) {
+        params.signedDistance = true;
+        params.reach = std::max(params.reach, decoration.reach());
+        params.cliff = std::max(params.cliff, decoration.cliff);
+    }
     validateParams(params);
+    if (params.reach < decoration.reach() - 1e-9)
+        throw std::invalid_argument("The edge band and shade reach too far from the seam for these tiles; make them "
+                                    "narrower, or move the seam towards 0.5");
+    // Decoration textures in the tiles' format
+    Decoration decorate = decoration;
+    for (Image* texture : {&decorate.edgeTexture, &decorate.cliffTexture})
+        if (!texture->empty())
+            *texture = convertImage(*texture, channels, set.depth);
     auto crossingAt = [&](int choice, int frame) {
         double c = params.seam;
         if (options.crossings > 1)
@@ -438,7 +452,12 @@ TileSet generateTileSet(const TileSetInputs& inputs, const TileSetOptions& optio
             throw std::invalid_argument(std::string(options.kind == TileKind::Path ? "Path" : "Blob") +
                                         " tile sets need an even tile width and height");
         GradientParams quarter = quarterParams(params);
-        validateParams(quarter);
+        try {
+            validateParams(quarter);
+        } catch (const std::invalid_argument& e) {
+            throw std::invalid_argument(std::string("Blob and path tiles are built from quarter tiles, where lengths "
+                                                    "count twice (as fractions of the quarter): ") + e.what());
+        }
         const int count = seamLayers * options.variants * options.frames * TILE_COUNT;
         quarters.resize(count);
         parallelFor(count, [&](int i) {
@@ -488,6 +507,10 @@ TileSet generateTileSet(const TileSetInputs& inputs, const TileSetOptions& optio
                     seamPointers.push_back(&seams[t - 1]);
             }
             set.layers_[0][i] = blendStack(stack, seamPointers, MapKind::Color, options.colorSpace);
+            if (decorate.any()) {
+                std::vector<const Image*> raised(stack.begin() + 1, stack.end());
+                decorateTile(set.layers_[0][i], seamPointers, raised, decorate);
+            }
             for (size_t m = 0; m < layerMaps.size(); ++m) {
                 std::vector<const Image*> mapStack;
                 for (const Image& image : layerMaps[m].images)
@@ -514,6 +537,8 @@ TileSet generateTileSet(const TileSetInputs& inputs, const TileSetOptions& optio
             return set.layered ? Image(lower.width, lower.height, lower.channels, lower.depth) : lower;
         };
         set.layers_[0][i] = blendTile(textures[above], below(textures[above - 1]), seams[0], options.colorSpace);
+        if (decorate.any())
+            decorateTile(set.layers_[0][i], {&seams[0]}, {&textures[above]}, decorate);
         for (size_t m = 0; m < layerMaps.size(); ++m) {
             const MapLayer& map = layerMaps[m];
             set.layers_[m + 1][i] = blendImages(map.images[above], below(map.images[above - 1]), seams[0], map.kind,

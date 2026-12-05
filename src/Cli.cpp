@@ -73,7 +73,8 @@ void printUsage(std::ostream& out) {
            "\n"
            "      --write-settings <path>\n"
            "                           save the effective settings to a file\n"
-           "  -h, --help               show this help\n"           "      --version            show the version\n"
+           "  -h, --help               show this help\n"
+           "      --version            show the version\n"
            "\n"
            "Settings (also allowed in the settings file; lengths are fractions of the tile,\n"
            "or pixels with a px suffix):\n"
@@ -105,7 +106,27 @@ void printUsage(std::ostream& out) {
            "      --flow \"<dx>,<dy> ...\"\n"
            "                           texture movement over the animation per terrain, lowest\n"
            "                           first, in texture sizes (whole numbers loop seamlessly)\n"
-           "      --framerate <n>      animation frames per second in engine files (default 8)\n";
+           "      --framerate <n>      animation frames per second in engine files (default 8)\n"
+           "      --padding <px>       pixels around every tile in the sheet, repeating its edges,\n"
+           "                           against texture bleeding (default 0)\n"
+           "\n"
+           "Decorations along the seams (colour only; lengths as above):\n"
+           "      --edge-width <length>\n"
+           "                           width of a band along the seams, 0 = none (default 0)\n"
+           "      --edge-offset <length>\n"
+           "                           band middle from the seam, + towards the lower terrain\n"
+           "      --edge-softness <n>  how softly the band fades, 0-1 (default 0.5)\n"
+           "      --edge-color <#rrggbb[aa]>\n"
+           "                           band colour (default #000000)\n"
+           "      --edge-texture <path>\n"
+           "                           texture for the band instead of the colour\n"
+           "      --shade-width <length>\n"
+           "                           width of a shade on the lower terrain beside the seams\n"
+           "      --shade <n>          darkness of the shade at the seam, 0-1 (default 0.5)\n"
+           "      --cliff <length>     height of cliff walls below raised terrain, 0 = none\n"
+           "      --cliff-shade <n>    how dark the foot of the walls is, 0-1 (default 0.5)\n"
+           "      --cliff-texture <path>\n"
+           "                           wall texture (default: the raised terrain, darkened)\n";
 }
 
 
@@ -264,6 +285,10 @@ CliOptions parseCommandLine(int argc, const char* const argv[]) {
             options.heights = splitPaths(value());
         } else if (name == "json") {
             options.json = value();
+        } else if (name == "edge-texture") {
+            options.edgeTexture = value();
+        } else if (name == "cliff-texture") {
+            options.cliffTexture = value();
         } else if (name == "depth") {
             std::string text = value();
             if (text == "8" || text == "16")

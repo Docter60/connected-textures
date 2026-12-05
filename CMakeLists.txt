@@ -42,9 +42,11 @@ target_compile_options(miniz PRIVATE $<IF:$<C_COMPILER_ID:MSVC>,/W0,-w>)
 set(CT_HEADERS
     src/Blend.h
     src/Cli.h
+    src/Decorate.h
     src/Export.h
     src/Image.h
     src/Parallel.h
+    src/Scripts.h
     src/Settings.h
     src/TileGradient.h
     src/TileSet.h
@@ -55,6 +57,7 @@ add_library(ct_core STATIC
     src/Cli.cpp
     src/Export.cpp
     src/Scripts.cpp
+    src/Decorate.cpp
     src/Image.cpp
     src/Settings.cpp
     src/TileGradient.cpp
@@ -198,6 +201,9 @@ if(BUILD_TESTING)
                      --godot ${CT_TEST_OUT}/paths.tres --gml ${CT_TEST_OUT}/paths.gml)
     add_test(NAME cli_layered_paths
              COMMAND ct ${CT_TEST_TERRAINS} -o ${CT_TEST_OUT}/layered_paths.png --layout paths --json ${CT_TEST_OUT}/layered_paths.json)
+    add_test(NAME cli_decorations
+             COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/decorated.png --cliff 0.1 --edge-width 0.04
+                     --edge-color "#ffffff80" --shade-width 0.05 --cliff-texture ${CMAKE_CURRENT_SOURCE_DIR}/test/black128.png)
     add_test(NAME cli_rejects_gdscript_for_blob
              COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/x.png --layout blob --gdscript ${CT_TEST_OUT}/x.gd)
     add_test(NAME cli_terrains

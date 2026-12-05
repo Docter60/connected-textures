@@ -1114,7 +1114,7 @@ void testScripts() {
     CHECK(gd.find("const PLAIN := [Vector2i(0, 0), Vector2i(4, 4), Vector2i(8, 8)]") == std::string::npos ||
           placement.columns.size() > 0);
     CHECK(gd.find("\n    ") == std::string::npos);
-    CHECK(countOf(gd, "Vector2i(") >= (int)set.ids.size());
+    CHECK(countOf(gd, "Vector2i(") >= set.ids.size());
 
     // Blob tiles: GameMaker 2 places layered sets one terrain at a time
     options.kind = TileKind::Blob;
@@ -1215,6 +1215,137 @@ void testPathTiles() {
     CHECK(layered.layered && layered.ids.size() == 33 && layoutBlock(layered, Layout::Paths).rows == 9);
     auto [layeredBorder, layeredInterior] = mapSteps(renderMap(layered, randomGrid(15, 11, 3, 8)), size);
     CHECK(layeredBorder <= layeredInterior);
+}
+
+
+/** Whether every wall ends inside its tile: in no column does raised terrain come within the wall
+ * height of the bottom edge with lower terrain below it */
+bool wallsEndInTile(const Gradient& seam, double cliff) {
+    const int rows = (int)std::ceil(cliff * seam.height) + 1;
+    for (int x = 0; x < seam.width; ++x) {
+        if (seam.distance[(size_t)(seam.height - 1) * seam.width + x] < 0.0f)
+            continue;
+        for (int y = std::max(0, seam.height - 1 - rows); y < seam.height; ++y)
+            if (seam.distance[(size_t)y * seam.width + x] < 0.0f)
+                return false;
+    }
+    return true;
+}
+
+
+void testDecorations() {
+    Decoration none;
+    CHECK(!none.any() && none.reach() == 0.0);
+    Decoration band;
+    band.edgeWidth = 0.06;
+    band.edgeOffset = -0.02;
+    band.shadeWidth = 0.04;
+    CHECK(band.any() && std::abs(band.reach() - 0.05) < 1e-12);
+
+    const int size = 48;
+    const Image white = solidImage(size, size, {255}), black = solidImage(size, size, {0});
+    TileSetOptions options;
+    options.params = makeParams(size, size);
+    options.params.blend = 0.04;
+    options.seed = 9;
+    options.crossings = 2;
+    options.variants = 2;
+    TileSetInputs inputs;
+    inputs.terrains = {black, white};
+    const TileSet plain = generateTileSet(inputs, options);
+
+    Decoration& d = options.decoration;
+    d.edgeWidth = 0.04;
+    d.edgeOffset = 0.03;
+    d.edgeSoftness = 0.0;
+    d.edgeColor = {0.5, 0.5, 0.5, 1.0};
+    d.shadeWidth = 0.06;
+    d.cliff = 0.12;
+    const TileSet set = generateTileSet(inputs, options);
+
+    // Plain tiles are left alone; tiles with seams get the band, which reaches the lower terrain
+    CHECK(set.image(0).pixels == plain.image(0).pixels && set.image(15).pixels == plain.image(15).pixels);
+    bool hasBand = false;
+    for (int id : set.ids) {
+        const Image& tile = set.image(id);
+        for (int y = 0; y < size; ++y)
+            for (int x = 0; x < size; ++x)
+                hasBand = hasBand || (tile.at(x, y)[0] >= 120 && tile.at(x, y)[0] <= 135);
+    }
+    CHECK(hasBand);
+
+    // Below a raised top half: the lit wall, then its darker foot, then the lower terrain
+    CornerTile half;
+    half.corners[0] = half.corners[1] = 1;
+    const int halfId = set.cornerId(half);
+    const Gradient& seam = set.weights(halfId, 0);
+    int lip = 0;
+    while (seam.distance[(size_t)(lip + 1) * size + size / 2] < 0.0f)
+        ++lip;
+    const Image& wall = set.image(halfId);
+    const int top = wall.at(size / 2, lip + 2)[0], foot = wall.at(size / 2, lip + (int)(0.12 * size) - 1)[0];
+    CHECK_MSG(top > foot && foot > 40 && top < 255, "wall " << top << " to " << foot);
+    CHECK(wall.at(size / 2, lip + (int)(0.12 * size) + 3)[0] < 20 && wall.at(size / 2, lip - 4)[0] == 255);
+
+    // Seamless: tiles that share an edge's corners and crossing have the same pixels along it,
+    // and no wall reaches the bottom edge (so none would have to go on in the tile below)
+    auto edgeSignature = [&](int id, int edge) {
+        const CornerTile t = set.cornerTile(id);
+        const int ends[4][2] = {{0, 1}, {1, 3}, {2, 3}, {0, 2}};
+        return t.corners[ends[edge][0]] * 100 + t.corners[ends[edge][1]] * 10 + t.edges[edge];
+    };
+    bool sameEdges = true, wallsEnd = true;
+    for (int edge = 0; edge < 4; ++edge) {
+        for (int id : set.ids) {
+            for (int other : set.ids) {
+                if (edgeSignature(id, edge) != edgeSignature(other, edge))
+                    continue;
+                const Image &a = set.image(id, 1), &b = set.image(other, 0);
+                for (int i = 0; i < size; ++i) {
+                    const int x = edge == EDGE_RIGHT ? size - 1 : edge == EDGE_LEFT ? 0 : i;
+                    const int y = edge == EDGE_BOTTOM ? size - 1 : edge == EDGE_TOP ? 0 : i;
+                    sameEdges = sameEdges && a.at(x, y)[0] == b.at(x, y)[0];
+                }
+            }
+        }
+    }
+    for (int id : set.ids)
+        for (int variant = 0; variant < 2; ++variant)
+            wallsEnd = wallsEnd && wallsEndInTile(set.weights(id, variant), 0.12);
+    CHECK(sameEdges);
+    CHECK(wallsEnd);
+
+    // Blob, path and layered tiles get walls too, and the walls of a layer are opaque
+    inputs.terrains = {black, solidImage(size, size, {128}), white};
+    options.crossings = 1;
+    options.variants = 1;
+    d.cliff = 0.08; // blob tiles are built from quarter tiles, which need room for twice the height
+    for (TileKind kind : {TileKind::Corner, TileKind::Blob, TileKind::Path}) {
+        options.kind = kind;
+        const TileSet many = generateTileSet(inputs, options);
+        bool end = true;
+        for (int id : many.ids)
+            for (int t = 0; t < (many.layered && id != BLOB_EMPTY ? 1 : many.terrains - 1); ++t)
+                end = end && (id == BLOB_EMPTY || wallsEndInTile(many.weights(id, 0, 0, t + 1), 0.08));
+        CHECK_MSG(end, tileKindName(kind) << " walls reach the bottom edge");
+        if (many.layered) {
+            // Below the top terrain's lone cell, over transparency: an opaque, darkened wall
+            const int lone = BLOB_LAYER_STRIDE; // second layer, no neighbours
+            const Gradient& g = many.weights(lone);
+            int lip = size / 2;
+            while (g.distance[(size_t)(lip + 1) * size + size / 2] < 0.0f)
+                ++lip;
+            const Image& tile = many.image(lone);
+            CHECK(tile.channels == 2 && tile.at(size / 2, lip + 2)[1] == 255 && tile.at(size / 2, lip + 2)[0] < 255 &&
+                  tile.at(size / 2, lip + 2)[0] > 100);
+            CHECK(tile.at(size / 2, size - 1)[1] == 0);
+        }
+    }
+
+    // Decorations that reach farther than the tiles allow are refused
+    options.kind = TileKind::Corner;
+    d.edgeWidth = 1.2;
+    CHECK(throws<std::invalid_argument>([&] { generateTileSet(inputs, options); }));
 }
 
 
@@ -1421,6 +1552,15 @@ void testSettings() {
     applySetting(original, "curve", "wave");
     applySetting(original, "waves", "6");
     applySetting(original, "scale", "0.2");
+    applySetting(original, "edge-color", "#FF800040");
+    applySetting(original, "edge-offset", "-2px");
+    applySetting(original, "cliff", "0.1");
+    applySetting(original, "cliff-shade", "0.25");
+    CHECK(original.edgeColor[0] == 1.0 && std::abs(original.edgeColor[1] - 128 / 255.0) < 1e-12 &&
+          std::abs(original.edgeColor[3] - 64 / 255.0) < 1e-12);
+    CHECK(throws<std::invalid_argument>([&] { applySetting(original, "edge-color", "red"); }));
+    CHECK(throws<std::invalid_argument>([&] { applySetting(original, "shade", "2"); }));
+    CHECK(throws<std::invalid_argument>([&] { applySetting(original, "cliff", "-0.1"); }));
     fs::path written = tempFile("written.txt");
     writeSettingsFile(original, written);
     Settings reloaded;
@@ -1428,6 +1568,8 @@ void testSettings() {
     CHECK(reloaded.seam.value == 0.35 && !reloaded.seam.pixels);
     CHECK(reloaded.blend.value == 5.0 && reloaded.blend.pixels);
     CHECK(reloaded.curve == CurveStyle::Wave && reloaded.waves == 6 && reloaded.scale.value == 0.2);
+    CHECK(reloaded.edgeColor == original.edgeColor && reloaded.edgeOffset.value == -2.0 && reloaded.edgeOffset.pixels);
+    CHECK(reloaded.cliff.value == 0.1 && reloaded.cliffShade == 0.25);
     fs::remove(written);
 }
 
@@ -1589,6 +1731,7 @@ int main() {
         {"padding", testPadding},
         {"scripts", testScripts},
         {"paths", testPathTiles},
+        {"decorations", testDecorations},
         {"image round trip", testImageRoundTrip},
         {"png formats", testPngFormats},
         {"convert image", testConvertImage},

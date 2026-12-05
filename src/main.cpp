@@ -347,6 +347,16 @@ int run(int argc, char* argv[]) {
     if (options.mask && terrainCount > 5)
         throw ct::UsageError("--mask holds up to five terrains");
 
+    ct::Image decorationTextures[2];
+    if (!options.edgeTexture.empty())
+        decorationTextures[0] = ct::loadImage(options.edgeTexture);
+    if (!options.cliffTexture.empty())
+        decorationTextures[1] = ct::loadImage(options.cliffTexture);
+    if (!options.edgeTexture.empty() && !(settings.edgeWidth.value > 0.0))
+        std::cerr << "Warning: --edge-texture is only used with --edge-width above 0" << std::endl;
+    if (!options.cliffTexture.empty() && !(settings.cliff.value > 0.0))
+        std::cerr << "Warning: --cliff-texture is only used with --cliff above 0" << std::endl;
+
     const uint64_t firstSeed = options.seed ? *options.seed : randomSeed();
     for (int sheet = 1; sheet <= options.count; ++sheet) {
         ct::TileSetOptions generation;
@@ -355,6 +365,8 @@ int run(int argc, char* argv[]) {
         generation.kind = layout.kind;
         generation.variants = options.variants;
         ct::applyTileSetSettings(settings, width, height, generation);
+        generation.decoration.edgeTexture = decorationTextures[0];
+        generation.decoration.cliffTexture = decorationTextures[1];
         const ct::TileSet set = ct::generateTileSet(inputs, generation);
 
         const fs::path output = withSuffix(options.output, sheet, options.count);

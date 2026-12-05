@@ -57,6 +57,15 @@ struct Settings {
     /** Per terrain, lowest first: texture movement over the animation, in texture sizes */
     std::vector<std::array<double, 2>> flow;
     int padding = 0; ///< pixels around every tile in sheets
+    // Decorations along the seams (see Decoration)
+    Length edgeWidth{0.0, false};
+    Length edgeOffset{0.0, false};
+    double edgeSoftness = 0.5;
+    std::array<double, 4> edgeColor{0.0, 0.0, 0.0, 1.0};
+    Length shadeWidth{0.0, false};
+    double shade = 0.5;
+    Length cliff{0.0, false};
+    double cliffShade = 0.5;
 };
 
 

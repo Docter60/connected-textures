@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdio>
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
@@ -39,6 +40,28 @@ T parseNumber(const std::string& key, const std::string& text) {
     if (!(in >> value) || !(in >> std::ws).eof())
         throw std::invalid_argument(key + ": \"" + text + "\" is not a valid number");
     return value;
+}
+
+
+/** Parses "#rrggbb" or "#rrggbbaa" into samples from 0 to 1 */
+std::array<double, 4> parseColor(const std::string& key, const std::string& text) {
+    std::string t = lower(trim(text));
+    if (!t.empty() && t[0] == '#')
+        t.erase(0, 1);
+    if ((t.size() != 6 && t.size() != 8) || t.find_first_not_of("0123456789abcdef") != std::string::npos)
+        throw std::invalid_argument(key + " needs a colour like #203040 or #20304080, not \"" + text + "\"");
+    std::array<double, 4> color{0.0, 0.0, 0.0, 1.0};
+    for (size_t i = 0; i < t.size() / 2; ++i)
+        color[i] = std::stoi(t.substr(2 * i, 2), nullptr, 16) / 255.0;
+    return color;
+}
+
+
+std::string formatColor(const std::array<double, 4>& color) {
+    char text[10];
+    std::snprintf(text, sizeof text, "#%02x%02x%02x%02x", (int)std::lround(color[0] * 255), (int)std::lround(color[1] * 255),
+                  (int)std::lround(color[2] * 255), (int)std::lround(color[3] * 255));
+    return text;
 }
 
 
@@ -89,7 +112,8 @@ const char* curveName(CurveStyle style) {
 bool isSettingKey(const std::string& key) {
     static const char* keys[] = {"seam", "blend", "roughness", "samples", "curve", "waves", "scale", "octaves",
                                  "diagonals", "colorspace", "height", "dither", "crossings", "crossing-spread",
-                                 "frames", "tide", "framerate", "flow", "padding",
+                                 "frames", "tide", "framerate", "flow", "padding", "edge-width", "edge-offset",
+                                 "edge-softness", "edge-color", "shade-width", "shade", "cliff", "cliff-shade",
                                  "seamHeight", "steepness", "variance", "sampleCount"};
     return std::find(std::begin(keys), std::end(keys), key) != std::end(keys);
 }
@@ -184,6 +208,20 @@ void applySetting(Settings& settings, const std::string& key, const std::string&
         if (padding < 0 || padding > 64)
             throw std::invalid_argument("padding must be between 0 and 64 pixels");
         settings.padding = padding;
+    } else if (key == "edge-width" || key == "shade-width" || key == "cliff") {
+        Length length = parseLength(key, value, false);
+        if (!(length.value >= 0.0))
+            throw std::invalid_argument(key + " must not be negative");
+        (key == "edge-width" ? settings.edgeWidth : key == "shade-width" ? settings.shadeWidth : settings.cliff) = length;
+    } else if (key == "edge-offset") {
+        settings.edgeOffset = parseLength(key, value, false);
+    } else if (key == "edge-softness" || key == "shade" || key == "cliff-shade") {
+        double amount = parseNumber<double>(key, value);
+        if (!(amount >= 0.0 && amount <= 1.0))
+            throw std::invalid_argument(key + " must be between 0 and 1");
+        (key == "edge-softness" ? settings.edgeSoftness : key == "shade" ? settings.shade : settings.cliffShade) = amount;
+    } else if (key == "edge-color") {
+        settings.edgeColor = parseColor(key, value);
     } else if (key == "flow") {
         // Pairs "dx,dy" separated by spaces, one per terrain, lowest first
         std::vector<std::array<double, 2>> flow;
@@ -210,7 +248,11 @@ void loadSettingsFile(Settings& settings, const fs::path& path) {
     int lineNumber = 0;
     while (std::getline(in, line)) {
         ++lineNumber;
+        // "#" starts a comment, except at the start of a value ("edge-color = #203040")
         size_t comment = line.find('#');
+        if (comment != std::string::npos && trim(line.substr(0, comment)).size() > 0 &&
+            trim(line.substr(0, comment)).back() == '=')
+            comment = line.find('#', comment + 1);
         if (comment != std::string::npos)
             line.erase(comment);
         size_t equals = line.find('=');
@@ -298,7 +340,22 @@ void writeSettingsFile(const Settings& settings, const fs::path& path) {
            "flow =";
     for (const auto& f : settings.flow)
         out << " " << formatNumber(f[0]) << "," << formatNumber(f[1]);
-    out << "\n";
+    out << "\n"
+           "\n"
+           "# A band along the seams (0 = none): its width, where its middle lies (from the seam,\n"
+           "# positive towards the lower terrain), how softly it fades (0-1) and its colour\n"
+           "edge-width = " << formatLength(settings.edgeWidth) << "\n"
+           "edge-offset = " << formatLength(settings.edgeOffset) << "\n"
+           "edge-softness = " << formatNumber(settings.edgeSoftness) << "\n"
+           "edge-color = " << formatColor(settings.edgeColor) << "\n"
+           "\n"
+           "# A shade on the lower terrain beside the seams: its width (0 = none) and darkness (0-1)\n"
+           "shade-width = " << formatLength(settings.shadeWidth) << "\n"
+           "shade = " << formatNumber(settings.shade) << "\n"
+           "\n"
+           "# Cliff walls below raised terrain: their height (0 = none) and how dark their foot is (0-1)\n"
+           "cliff = " << formatLength(settings.cliff) << "\n"
+           "cliff-shade = " << formatNumber(settings.cliffShade) << "\n";
     if (!out)
         throw std::runtime_error("Could not write settings file " + path.string());
 }
@@ -321,6 +378,15 @@ void applyTileSetSettings(const Settings& settings, int width, int height, TileS
     options.flow = settings.flow;
     options.colorSpace = settings.colorSpace;
     options.weights = weightOptions(settings);
+    Decoration& d = options.decoration;
+    d.edgeWidth = settings.edgeWidth.fraction(tileSize);
+    d.edgeOffset = settings.edgeOffset.fraction(tileSize);
+    d.edgeSoftness = settings.edgeSoftness;
+    d.edgeColor = settings.edgeColor;
+    d.shadeWidth = settings.shadeWidth.fraction(tileSize);
+    d.shade = settings.shade;
+    d.cliff = settings.cliff.fraction(tileSize);
+    d.cliffShade = settings.cliffShade;
 }
 
 
@@ -352,6 +418,15 @@ GradientParams resolveSettings(const Settings& settings, int width, int height, 
 
     params.spread = (settings.crossings > 1 ? settings.crossingSpread.fraction(tileSize) : 0.0) +
                     (settings.frames > 1 ? settings.tide.fraction(tileSize) : 0.0);
+
+    // Room for decorations, as generateTileSet makes it
+    TileSetOptions decorated;
+    applyTileSetSettings(settings, width, height, decorated);
+    if (decorated.decoration.any()) {
+        params.signedDistance = true;
+        params.reach = decorated.decoration.reach();
+        params.cliff = decorated.decoration.cliff;
+    }
 
     std::vector<std::string> adjusted = validateParams(params);
     warnings.insert(warnings.end(), adjusted.begin(), adjusted.end());

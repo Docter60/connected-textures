@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "Blend.h"
+#include "Decorate.h"
 #include "Image.h"
 #include "TileGradient.h"
 
@@ -132,6 +133,11 @@ struct TileSetOptions {
     std::vector<std::array<double, 2>> flow;
     ColorSpace colorSpace = ColorSpace::Linear;
     WeightOptions weights;   ///< height blending and dithering
+    /**
+     * Bands, shades and cliff walls along the seams (colour only, not the other maps). Sets the
+     * gradient's reach and cliff to fit them.
+     */
+    Decoration decoration;
 };
 
 
