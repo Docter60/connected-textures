@@ -14,7 +14,7 @@ option(CT_SANITIZE "Build with AddressSanitizer and UndefinedBehaviorSanitizer" 
 find_package(Threads REQUIRED)
 
 if(CT_SANITIZE AND NOT MSVC)
-    add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
+    add_compile_options(-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
     add_link_options(-fsanitize=address,undefined)
 endif()
 
@@ -44,3 +44,33 @@ foreach(target ct_core ct)
         target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)
     endif()
 endforeach()
+
+# Tests: run with ctest after building
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(ct_tests test/tests.cpp)
+    target_link_libraries(ct_tests PRIVATE ct_core)
+    if(MSVC)
+        target_compile_options(ct_tests PRIVATE /W4 /permissive-)
+    else()
+        target_compile_options(ct_tests PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    add_test(NAME unit_tests COMMAND ct_tests)
+
+    # End-to-end runs of the executable
+    set(CT_TEST_OUT ${CMAKE_CURRENT_BINARY_DIR}/test_output)
+    file(MAKE_DIRECTORY ${CT_TEST_OUT})
+    set(CT_TEST_IMAGES -t ${CMAKE_CURRENT_SOURCE_DIR}/test/white128.png -b ${CMAKE_CURRENT_SOURCE_DIR}/test/black128.png)
+    add_test(NAME cli_generates_sheet
+             COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/sheet.png --seed 1 --split --preview ${CT_TEST_OUT}/preview.png)
+    add_test(NAME cli_legacy_settings_and_layout
+             COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/legacy.png --seed 1 --layout legacy
+                     -s ${CMAKE_CURRENT_SOURCE_DIR}/test/legacy_settings.txt)
+    add_test(NAME cli_variants COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/variant.png --count 2 --curve wave)
+    add_test(NAME cli_help COMMAND ct --help)
+    add_test(NAME cli_rejects_missing_image COMMAND ct -t missing.png -b missing.png -o ${CT_TEST_OUT}/x.png)
+    add_test(NAME cli_rejects_unknown_option COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/x.png --bogus 1)
+    add_test(NAME cli_rejects_bad_setting COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/x.png --seam 1.5)
+    set_tests_properties(cli_rejects_missing_image cli_rejects_unknown_option cli_rejects_bad_setting
+                         PROPERTIES WILL_FAIL TRUE)
+endif()

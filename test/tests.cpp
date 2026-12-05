@@ -1,0 +1,508 @@
+/**
+ * @file tests.cpp
+ *
+ * Unit and property tests for the connected textures library. Run through CTest, or directly:
+ * the program prints each failure and exits non-zero if any check failed.
+ */
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <iostream>
+#include <random>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "Cli.h"
+#include "Image.h"
+#include "Settings.h"
+#include "TileGradient.h"
+#include "TileSet.h"
+
+namespace fs = std::filesystem;
+using namespace ct;
+
+namespace {
+
+int failures = 0;
+int checks = 0;
+
+#define CHECK(condition)                                                                             \
+    do {                                                                                             \
+        ++checks;                                                                                    \
+        if (!(condition)) {                                                                          \
+            ++failures;                                                                              \
+            std::cerr << __FILE__ << ":" << __LINE__ << ": CHECK failed: " #condition << std::endl; \
+        }                                                                                            \
+    } while (0)
+
+#define CHECK_MSG(condition, message)                                                                \
+    do {                                                                                             \
+        ++checks;                                                                                    \
+        if (!(condition)) {                                                                          \
+            ++failures;                                                                              \
+            std::cerr << __FILE__ << ":" << __LINE__ << ": CHECK failed: " #condition " -- "        \
+                      << message << std::endl;                                                       \
+        }                                                                                            \
+    } while (0)
+
+template <typename Exception, typename F>
+bool throws(F&& f) {
+    try {
+        f();
+    } catch (const Exception&) {
+        return true;
+    } catch (...) {
+        return false;
+    }
+    return false;
+}
+
+
+GradientParams makeParams(int width, int height) {
+    GradientParams p;
+    p.width = width;
+    p.height = height;
+    std::vector<std::string> warnings = validateParams(p);
+    return p;
+}
+
+
+std::vector<Gradient> allGradients(const GradientParams& params, uint64_t seed) {
+    std::vector<Gradient> gradients;
+    for (unsigned mask = 0; mask < TILE_COUNT; ++mask) {
+        std::mt19937_64 rng = tileRng(seed, mask);
+        gradients.push_back(generateGradient(mask, params, rng));
+    }
+    return gradients;
+}
+
+
+bool bit(unsigned mask, unsigned corner) { return (mask & corner) != 0; }
+
+
+/** Largest change between neighbouring pixels inside any tile, horizontally or vertically */
+float largestInteriorStep(const std::vector<Gradient>& gradients) {
+    float step = 0.0f;
+    for (const Gradient& g : gradients) {
+        for (int y = 0; y < g.height; ++y)
+            for (int x = 1; x < g.width; ++x)
+                step = std::max(step, std::abs(g.at(x, y) - g.at(x - 1, y)));
+        for (int y = 1; y < g.height; ++y)
+            for (int x = 0; x < g.width; ++x)
+                step = std::max(step, std::abs(g.at(x, y) - g.at(x, y - 1)));
+    }
+    return step;
+}
+
+
+/**
+ * For every pair of tiles that may be placed next to each other (their shared corners agree),
+ * returns the largest change across the shared border.
+ */
+float largestBorderJump(const std::vector<Gradient>& gradients) {
+    float jump = 0.0f;
+    for (unsigned left = 0; left < TILE_COUNT; ++left) {
+        for (unsigned right = 0; right < TILE_COUNT; ++right) {
+            const Gradient& a = gradients[left];
+            const Gradient& b = gradients[right];
+            // Horizontal neighbours: left's right corners are right's left corners
+            if (bit(left, CORNER_TR) == bit(right, CORNER_TL) && bit(left, CORNER_BR) == bit(right, CORNER_BL)) {
+                for (int y = 0; y < a.height; ++y)
+                    jump = std::max(jump, std::abs(a.at(a.width - 1, y) - b.at(0, y)));
+            }
+            // Vertical neighbours: upper tile is `left`, lower tile is `right`
+            if (bit(left, CORNER_BL) == bit(right, CORNER_TL) && bit(left, CORNER_BR) == bit(right, CORNER_TR)) {
+                for (int x = 0; x < a.width; ++x)
+                    jump = std::max(jump, std::abs(a.at(x, a.height - 1) - b.at(x, 0)));
+            }
+        }
+    }
+    return jump;
+}
+
+
+Image solidImage(int width, int height, std::vector<unsigned char> color) {
+    Image image(width, height, (int)color.size());
+    for (int y = 0; y < height; ++y)
+        for (int x = 0; x < width; ++x)
+            std::copy(color.begin(), color.end(), image.at(x, y));
+    return image;
+}
+
+
+Image noiseImage(int width, int height, int channels, unsigned seed) {
+    Image image(width, height, channels);
+    std::mt19937 rng(seed);
+    for (unsigned char& v : image.pixels)
+        v = (unsigned char)(rng() & 0xFF);
+    return image;
+}
+
+
+Gradient constantGradient(int width, int height, float value) {
+    Gradient g;
+    g.width = width;
+    g.height = height;
+    g.weights.assign((size_t)width * height, value);
+    return g;
+}
+
+
+CliOptions parse(std::vector<std::string> args) {
+    args.insert(args.begin(), "ct");
+    std::vector<const char*> argv;
+    for (const std::string& a : args)
+        argv.push_back(a.c_str());
+    return parseCommandLine((int)argv.size(), argv.data());
+}
+
+
+fs::path tempFile(const std::string& name) {
+    return fs::temp_directory_path() / ("ct_tests_" + name);
+}
+
+// ---------------------------------------------------------------------------------------------
+
+void testTilesAreSeamless() {
+    struct Case {
+        const char* name;
+        std::function<void(GradientParams&)> adjust;
+        int width, height;
+    };
+    const Case cases[] = {
+        {"defaults 64", [](GradientParams&) {}, 64, 64},
+        {"defaults 128", [](GradientParams&) {}, 128, 128},
+        {"small 16", [](GradientParams&) {}, 16, 16},
+        {"non-square 96x48", [](GradientParams&) {}, 96, 48},
+        {"non-square 40x80", [](GradientParams&) {}, 40, 80},
+        {"wave", [](GradientParams& p) { p.style = CurveStyle::Wave; p.waves = 7; }, 64, 64},
+        {"rough", [](GradientParams& p) { p.roughness = 0.4; }, 64, 64},
+        {"off-centre seam", [](GradientParams& p) { p.seam = 0.3; p.blend = 0.12; }, 64, 64},
+        {"diagonals bottom", [](GradientParams& p) { p.diagonals = DiagonalConnect::Bottom; }, 64, 64},
+        {"few samples", [](GradientParams& p) { p.samples = 5; }, 64, 64},
+    };
+    for (const Case& c : cases) {
+        for (uint64_t seed : {1ull, 2ull, 12345678901234ull}) {
+            GradientParams params;
+            params.width = c.width;
+            params.height = c.height;
+            c.adjust(params);
+            validateParams(params);
+            std::vector<Gradient> gradients = allGradients(params, seed);
+            float jump = largestBorderJump(gradients);
+            float step = largestInteriorStep(gradients);
+            // Neighbouring tiles must join no less smoothly than pixels inside a tile
+            CHECK_MSG(jump <= step, c.name << " seed " << seed << ": border jump " << jump << " > interior step " << step);
+        }
+    }
+}
+
+
+void testCornerPixelsArePure() {
+    GradientParams params = makeParams(48, 48);
+    std::vector<Gradient> gradients = allGradients(params, 7);
+    for (unsigned mask = 0; mask < TILE_COUNT; ++mask) {
+        const Gradient& g = gradients[mask];
+        auto expect = [&](unsigned corner, int x, int y) {
+            float want = bit(mask, corner) ? 0.0f : 1.0f;
+            CHECK_MSG(g.at(x, y) == want, "mask " << mask << " corner " << corner << " = " << g.at(x, y));
+        };
+        expect(CORNER_TL, 0, 0);
+        expect(CORNER_TR, g.width - 1, 0);
+        expect(CORNER_BL, 0, g.height - 1);
+        expect(CORNER_BR, g.width - 1, g.height - 1);
+    }
+}
+
+
+void testSeamCrossesAtSeamDistance() {
+    // Mask 3 (top two corners) is a horizontal seam at `seam` from the top
+    GradientParams params = makeParams(100, 100);
+    params.seam = 0.3;
+    params.roughness = 0.0;
+    std::mt19937_64 rng = tileRng(1, 3);
+    Gradient g = generateGradient(CORNER_TL | CORNER_TR, params, rng);
+    CHECK(g.at(50, 29) < 0.5f);
+    CHECK(g.at(50, 30) > 0.5f);
+    CHECK(g.at(50, 0) == 0.0f);
+    CHECK(g.at(50, 99) == 1.0f);
+}
+
+
+void testDeterminism() {
+    Image top = noiseImage(32, 32, 3, 1), bottom = noiseImage(32, 32, 3, 2);
+    GradientParams params = makeParams(32, 32);
+    TileArray a = generateTiles(top, bottom, params, 99);
+    TileArray b = generateTiles(top, bottom, params, 99);
+    TileArray c = generateTiles(top, bottom, params, 100);
+    bool same = true, differs = false;
+    for (int m = 0; m < TILE_COUNT; ++m) {
+        same = same && a[m].pixels == b[m].pixels;
+        differs = differs || a[m].pixels != c[m].pixels;
+    }
+    CHECK(same);
+    CHECK(differs);
+}
+
+
+void testGeneratedSizes() {
+    for (auto [w, h] : {std::pair{17, 33}, std::pair{64, 16}, std::pair{2, 2}, std::pair{3, 5}}) {
+        GradientParams params;
+        params.width = w;
+        params.height = h;
+        params.seam = 0.5;
+        params.blend = 0.01;
+        // A 2-pixel tile cannot fit a seam between pure corners; it is rejected rather than mis-drawn
+        if (std::min(w, h) <= 2) {
+            CHECK(throws<std::invalid_argument>([&] { validateParams(params); }));
+            continue;
+        }
+        validateParams(params);
+        Image top = noiseImage(w, h, 4, 3), bottom = noiseImage(w, h, 4, 4);
+        TileArray tiles = generateTiles(top, bottom, params, 5);
+        for (const Image& t : tiles)
+            CHECK(t.width == w && t.height == h && t.channels == 4);
+        Image dual = composeSheet(tiles, Layout::Dual);
+        CHECK(dual.width == 4 * w && dual.height == 4 * h);
+        Image legacy = composeSheet(tiles, Layout::Legacy);
+        CHECK(legacy.width == 5 * w && legacy.height == 3 * h);
+    }
+}
+
+
+void testBaseTilesAreExactCopies() {
+    Image top = noiseImage(24, 24, 3, 10), bottom = noiseImage(24, 24, 3, 11);
+    TileArray tiles = generateTiles(top, bottom, makeParams(24, 24), 1);
+    CHECK(tiles[15].pixels == top.pixels);
+    CHECK(tiles[0].pixels == bottom.pixels);
+}
+
+
+void testValidateParams() {
+    GradientParams p = makeParams(64, 64);
+    p.seam = 0.25;
+    p.blend = 0.5;
+    std::vector<std::string> warnings = validateParams(p);
+    CHECK(warnings.size() == 1);
+    CHECK(p.blend < 0.25);
+
+    for (double seam : {0.0, 1.0, -0.5, 2.0}) {
+        GradientParams bad = makeParams(64, 64);
+        bad.seam = seam;
+        CHECK(throws<std::invalid_argument>([&] { validateParams(bad); }));
+    }
+    GradientParams bad = makeParams(64, 64);
+    bad.blend = 0.0;
+    CHECK(throws<std::invalid_argument>([&] { validateParams(bad); }));
+    bad = makeParams(64, 64);
+    bad.samples = 2;
+    CHECK(throws<std::invalid_argument>([&] { validateParams(bad); }));
+}
+
+
+void testBlending() {
+    Image red = solidImage(4, 4, {255, 0, 0}), green = solidImage(4, 4, {0, 255, 0});
+    Image linear = blendTile(red, green, constantGradient(4, 4, 0.5f), ColorSpace::Linear);
+    Image srgb = blendTile(red, green, constantGradient(4, 4, 0.5f), ColorSpace::Srgb);
+    CHECK(srgb.at(0, 0)[0] == 128 && srgb.at(0, 0)[1] == 128);
+    CHECK(linear.at(0, 0)[0] == 188 && linear.at(0, 0)[1] == 188);
+
+    // A fully transparent texture must not tint the transition
+    Image clearRed = solidImage(4, 4, {255, 0, 0, 0}), blue = solidImage(4, 4, {0, 0, 255, 255});
+    Image mixed = blendTile(clearRed, blue, constantGradient(4, 4, 0.5f));
+    const unsigned char* px = mixed.at(1, 1);
+    CHECK(px[0] == 0 && px[1] == 0 && px[2] == 255);
+    CHECK(px[3] == 128);
+
+    // Weights 0 and 1 copy exactly
+    Image a = noiseImage(4, 4, 2, 1), b = noiseImage(4, 4, 2, 2);
+    CHECK(blendTile(a, b, constantGradient(4, 4, 0.0f)).pixels == a.pixels);
+    CHECK(blendTile(a, b, constantGradient(4, 4, 1.0f)).pixels == b.pixels);
+
+    CHECK(throws<std::invalid_argument>([&] { blendTile(red, blue, constantGradient(4, 4, 0.5f)); }));
+}
+
+
+void testRenderedMapIsSeamless() {
+    const int size = 32;
+    Image white = solidImage(size, size, {255}), black = solidImage(size, size, {0});
+    GradientParams params = makeParams(size, size);
+    TileArray tiles = generateTiles(white, black, params, 2024, ColorSpace::Srgb);
+
+    std::mt19937 rng(3);
+    std::vector<std::string> corners(13, std::string(17, '.'));
+    for (std::string& row : corners)
+        for (char& c : row)
+            c = (rng() % 2) ? 'X' : '.';
+    Image map = renderMap(tiles, corners);
+    CHECK(map.width == 16 * size && map.height == 12 * size);
+
+    int interior = 0, border = 0;
+    for (int y = 0; y < map.height; ++y) {
+        for (int x = 1; x < map.width; ++x) {
+            int d = std::abs(map.at(x, y)[0] - map.at(x - 1, y)[0]);
+            (x % size == 0 ? border : interior) = std::max(x % size == 0 ? border : interior, d);
+        }
+    }
+    for (int y = 1; y < map.height; ++y) {
+        for (int x = 0; x < map.width; ++x) {
+            int d = std::abs(map.at(x, y)[0] - map.at(x, y - 1)[0]);
+            (y % size == 0 ? border : interior) = std::max(y % size == 0 ? border : interior, d);
+        }
+    }
+    CHECK_MSG(border <= interior, "border step " << border << " > interior step " << interior);
+
+    CHECK(throws<std::invalid_argument>([&] { renderMap(tiles, {"X.", "X"}); }));
+    CHECK(renderPreview(tiles).width > 0);
+}
+
+
+void testImageRoundTrip() {
+    Image image = noiseImage(7, 5, 4, 9);
+    fs::path path = tempFile("roundtrip.png");
+    savePng(image, path);
+    ImageInfo info = probeImage(path);
+    CHECK(info.width == 7 && info.height == 5 && info.channels == 4);
+    CHECK(loadImage(path).pixels == image.pixels);
+    Image grey = loadImage(path, 1);
+    CHECK(grey.channels == 1 && grey.pixels.size() == 35);
+    fs::remove(path);
+    CHECK(throws<std::runtime_error>([&] { loadImage(tempFile("does-not-exist.png")); }));
+}
+
+
+void testSettings() {
+    Settings s;
+    applySetting(s, "seam", "0.3");
+    CHECK(!s.seam.pixels && s.seam.value == 0.3);
+    applySetting(s, "seam", " 24px ");
+    CHECK(s.seam.pixels && s.seam.value == 24.0);
+    applySetting(s, "blend", "6PX");
+    CHECK(s.blend.pixels && s.blend.value == 6.0);
+    applySetting(s, "curve", "Wave");
+    CHECK(s.curve == CurveStyle::Wave);
+    applySetting(s, "diagonals", "bottom");
+    CHECK(s.diagonals == DiagonalConnect::Bottom);
+    applySetting(s, "colorspace", "srgb");
+    CHECK(s.colorSpace == ColorSpace::Srgb);
+    CHECK(throws<std::invalid_argument>([&] { applySetting(s, "seam", "abc"); }));
+    CHECK(throws<std::invalid_argument>([&] { applySetting(s, "seam", "0.3x"); }));
+    CHECK(throws<std::invalid_argument>([&] { applySetting(s, "curve", "zigzag"); }));
+    CHECK(throws<std::invalid_argument>([&] { applySetting(s, "nonsense", "1"); }));
+
+    // Files written for the original program still load, in pixels
+    fs::path legacy = tempFile("legacy.txt");
+    {
+        std::ofstream out(legacy);
+        out << "The parser only looks for lines with equal signs, so comments can exist.\n"
+               "sampleCount = 129\nseamHeight = 64\nsteepness = 10\nvariance = 5\n";
+    }
+    Settings fromLegacy;
+    loadSettingsFile(fromLegacy, legacy);
+    CHECK(fromLegacy.seam.pixels && fromLegacy.seam.value == 64.0);
+    CHECK(fromLegacy.blend.pixels && fromLegacy.blend.value == 10.0);
+    CHECK(fromLegacy.samples == 129 && fromLegacy.roughnessIsLegacyVariance);
+    std::vector<std::string> warnings;
+    GradientParams p = resolveSettings(fromLegacy, 128, 128, warnings);
+    CHECK(p.seam == 0.5 && std::abs(p.blend - 10.0 / 128) < 1e-12);
+    CHECK(std::abs(p.roughness - 0.09) < 0.001);
+    CHECK(warnings.empty());
+    fs::remove(legacy);
+
+    // Bad lines report file and line
+    fs::path bad = tempFile("bad.txt");
+    {
+        std::ofstream out(bad);
+        out << "# comment = ignored\nseam = 0.4\nblend = wide\n";
+    }
+    Settings badSettings;
+    std::string message;
+    try {
+        loadSettingsFile(badSettings, bad);
+    } catch (const std::runtime_error& e) {
+        message = e.what();
+    }
+    CHECK_MSG(message.find(":3:") != std::string::npos, message);
+    fs::remove(bad);
+
+    // Pixel lengths are checked against the tile
+    Settings tooBig;
+    applySetting(tooBig, "seam", "64px");
+    CHECK(throws<std::invalid_argument>([&] { resolveSettings(tooBig, 32, 32, warnings); }));
+
+    // Written settings load back to the same values
+    Settings original;
+    applySetting(original, "seam", "0.35");
+    applySetting(original, "blend", "5px");
+    applySetting(original, "curve", "wave");
+    applySetting(original, "waves", "6");
+    fs::path written = tempFile("written.txt");
+    writeSettingsFile(original, written);
+    Settings reloaded;
+    loadSettingsFile(reloaded, written);
+    CHECK(reloaded.seam.value == 0.35 && !reloaded.seam.pixels);
+    CHECK(reloaded.blend.value == 5.0 && reloaded.blend.pixels);
+    CHECK(reloaded.curve == CurveStyle::Wave && reloaded.waves == 6);
+    fs::remove(written);
+}
+
+
+void testCommandLine() {
+    CliOptions o = parse({"-t", "a.png", "--bottom", "b.png", "-o", "out.png", "--seed", "42", "--seam=0.4",
+                          "--blend", "-1", "--layout", "legacy", "--count", "3", "--split", "--preview", "p.png"});
+    CHECK(o.top == "a.png" && o.bottom == "b.png" && o.output == "out.png");
+    CHECK(o.seed && *o.seed == 42);
+    CHECK(o.layout == Layout::Legacy && o.count == 3 && o.split && o.preview == "p.png");
+    CHECK(o.settings.size() == 2);
+    CHECK(o.settings[0].first == "seam" && o.settings[0].second == "0.4");
+    CHECK(o.settings[1].first == "blend" && o.settings[1].second == "-1"); // negative values are values
+
+    CHECK(parse({"-h"}).help);
+    CHECK(parse({"--help"}).help);
+    CHECK(throws<UsageError>([] { parse({"--bogus", "1"}); }));
+    CHECK(throws<UsageError>([] { parse({"-x"}); }));
+    CHECK(throws<UsageError>([] { parse({"stray"}); }));
+    CHECK(throws<UsageError>([] { parse({"-t"}); }));
+    CHECK(throws<UsageError>([] { parse({"--seed", "-5"}); }));
+    CHECK(throws<UsageError>([] { parse({"--seed", "12ab"}); }));
+    CHECK(throws<UsageError>([] { parse({"--count", "0"}); }));
+    CHECK(throws<UsageError>([] { parse({"--layout", "grid"}); }));
+    CHECK(throws<UsageError>([] { parse({"--split=yes"}); }));
+}
+
+} // namespace
+
+
+int main() {
+    const std::pair<const char*, void (*)()> tests[] = {
+        {"tiles are seamless", testTilesAreSeamless},
+        {"corner pixels are pure", testCornerPixelsArePure},
+        {"seam crosses at seam distance", testSeamCrossesAtSeamDistance},
+        {"determinism", testDeterminism},
+        {"generated sizes", testGeneratedSizes},
+        {"base tiles are exact copies", testBaseTilesAreExactCopies},
+        {"validate params", testValidateParams},
+        {"blending", testBlending},
+        {"rendered map is seamless", testRenderedMapIsSeamless},
+        {"image round trip", testImageRoundTrip},
+        {"settings", testSettings},
+        {"command line", testCommandLine},
+    };
+    for (const auto& [name, test] : tests) {
+        int before = failures;
+        try {
+            test();
+        } catch (const std::exception& e) {
+            ++failures;
+            std::cerr << "Unexpected exception: " << e.what() << std::endl;
+        }
+        std::cout << (failures == before ? "PASS " : "FAIL ") << name << std::endl;
+    }
+    std::cout << checks << " checks, " << failures << " failures" << std::endl;
+    return failures == 0 ? 0 : 1;
+}

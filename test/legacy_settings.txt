@@ -1,0 +1,6 @@
+The original program's settings format; kept to test that it still loads.
+
+sampleCount = 129
+seamHeight = 64
+steepness = 10
+variance = 5
