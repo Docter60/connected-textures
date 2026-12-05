@@ -385,6 +385,67 @@ void testBlobTiles() {
 }
 
 
+/**
+ * How RPG Maker MV builds each autotile shape from quarter tiles of an A2 block: for every shape,
+ * the [column, row] of its top-left, top-right, bottom-left and bottom-right quarters in the
+ * block's 4x6 grid of quarters. From Tilemap.FLOOR_AUTOTILE_TABLE in RPG Maker MV's core script
+ * (MIT licence); VX, VX Ace and MZ use the same arrangement.
+ */
+const int RPG_MAKER_FLOOR[48][4][2] = {
+    {{2,4},{1,4},{2,3},{1,3}},{{2,0},{1,4},{2,3},{1,3}},{{2,4},{3,0},{2,3},{1,3}},{{2,0},{3,0},{2,3},{1,3}},
+    {{2,4},{1,4},{2,3},{3,1}},{{2,0},{1,4},{2,3},{3,1}},{{2,4},{3,0},{2,3},{3,1}},{{2,0},{3,0},{2,3},{3,1}},
+    {{2,4},{1,4},{2,1},{1,3}},{{2,0},{1,4},{2,1},{1,3}},{{2,4},{3,0},{2,1},{1,3}},{{2,0},{3,0},{2,1},{1,3}},
+    {{2,4},{1,4},{2,1},{3,1}},{{2,0},{1,4},{2,1},{3,1}},{{2,4},{3,0},{2,1},{3,1}},{{2,0},{3,0},{2,1},{3,1}},
+    {{0,4},{1,4},{0,3},{1,3}},{{0,4},{3,0},{0,3},{1,3}},{{0,4},{1,4},{0,3},{3,1}},{{0,4},{3,0},{0,3},{3,1}},
+    {{2,2},{1,2},{2,3},{1,3}},{{2,2},{1,2},{2,3},{3,1}},{{2,2},{1,2},{2,1},{1,3}},{{2,2},{1,2},{2,1},{3,1}},
+    {{2,4},{3,4},{2,3},{3,3}},{{2,4},{3,4},{2,1},{3,3}},{{2,0},{3,4},{2,3},{3,3}},{{2,0},{3,4},{2,1},{3,3}},
+    {{2,4},{1,4},{2,5},{1,5}},{{2,0},{1,4},{2,5},{1,5}},{{2,4},{3,0},{2,5},{1,5}},{{2,0},{3,0},{2,5},{1,5}},
+    {{0,4},{3,4},{0,3},{3,3}},{{2,2},{1,2},{2,5},{1,5}},{{0,2},{1,2},{0,3},{1,3}},{{0,2},{1,2},{0,3},{3,1}},
+    {{2,2},{3,2},{2,3},{3,3}},{{2,2},{3,2},{2,1},{3,3}},{{2,4},{3,4},{2,5},{3,5}},{{2,0},{3,4},{2,5},{3,5}},
+    {{0,4},{1,4},{0,5},{1,5}},{{0,4},{3,0},{0,5},{1,5}},{{0,2},{3,2},{0,3},{3,3}},{{0,2},{1,2},{0,5},{1,5}},
+    {{0,4},{3,4},{0,5},{3,5}},{{2,2},{3,2},{2,5},{3,5}},{{0,2},{3,2},{0,5},{3,5}},{{0,0},{1,0},{0,1},{1,1}},
+};
+
+
+void testRpgMakerLayouts() {
+    const int size = 16, quarter = size / 2;
+    Image top = noiseImage(size, size, 3, 5), bottom = noiseImage(size, size, 3, 6);
+    TileSetOptions options;
+    options.params = makeParams(size, size);
+    options.kind = TileKind::Blob;
+    TileSet set = generateTileSet(top, bottom, options);
+
+    // Every shape RPG Maker assembles from the block must be exactly one of the blob tiles, and
+    // the 47 map shapes must give all 47 tiles
+    Image block = composeSheet(set, Layout::RpgMaker);
+    CHECK(block.width == 2 * size && block.height == 3 * size);
+    std::vector<int> found;
+    for (int shape = 0; shape < 47; ++shape) {
+        Image assembled(size, size, 3);
+        for (int q = 0; q < 4; ++q)
+            assembled.blit(block, RPG_MAKER_FLOOR[shape][q][0] * quarter, RPG_MAKER_FLOOR[shape][q][1] * quarter,
+                           quarter, quarter, (q % 2) * quarter, (q / 2) * quarter);
+        int match = -1;
+        for (int id : blobTiles())
+            if (set.image(id).pixels == assembled.pixels)
+                match = id;
+        CHECK_MSG(match >= 0, "RPG Maker shape " << shape << " is not a blob tile");
+        found.push_back(match);
+    }
+    std::sort(found.begin(), found.end());
+    CHECK(std::unique(found.begin(), found.end()) == found.end());
+
+    Image xp = composeSheet(set, Layout::RpgMakerXp);
+    CHECK(xp.width == 3 * size && xp.height == 4 * size);
+    std::vector<SheetCell> cells = sheetCells(set, Layout::RpgMakerXp);
+    CHECK(cells.size() == 11);
+    bool centreIsFill = false;
+    for (const SheetCell& c : cells)
+        centreIsFill = centreIsFill || (c.column == 1 && c.row == 2 && c.id == 255);
+    CHECK(centreIsFill);
+}
+
+
 void testGameMakerLayouts() {
     Image top = noiseImage(16, 16, 4, 1), bottom = noiseImage(16, 16, 4, 2);
     TileSetOptions options;
@@ -832,6 +893,7 @@ int main() {
         {"variants", testVariants},
         {"blob tiles", testBlobTiles},
         {"gamemaker layouts", testGameMakerLayouts},
+        {"rpg maker layouts", testRpgMakerLayouts},
         {"validate params", testValidateParams},
         {"blending", testBlending},
         {"hard edges and dithering", testHardEdgesAndDithering},

@@ -281,6 +281,42 @@ std::vector<int> gameMaker16Tiles() {
     return ids;
 }
 
+/** The blob tiles of a rectangular island of top texture, size columns x rows, at (x, y) */
+std::vector<LayoutCell> island(int columns, int rows, int x, int y) {
+    std::vector<LayoutCell> cells;
+    auto inside = [&](int c, int r) { return c >= 0 && r >= 0 && c < columns && r < rows; };
+    for (int r = 0; r < rows; ++r) {
+        for (int c = 0; c < columns; ++c) {
+            int id = (inside(c, r - 1) ? BLOB_N : 0) | (inside(c + 1, r - 1) ? BLOB_NE : 0) |
+                     (inside(c + 1, r) ? BLOB_E : 0) | (inside(c + 1, r + 1) ? BLOB_SE : 0) |
+                     (inside(c, r + 1) ? BLOB_S : 0) | (inside(c - 1, r + 1) ? BLOB_SW : 0) |
+                     (inside(c - 1, r) ? BLOB_W : 0) | (inside(c - 1, r - 1) ? BLOB_NW : 0);
+            cells.push_back({x + c, y + r, reduceBlobMask(id)});
+        }
+    }
+    return cells;
+}
+
+
+/** A cell surrounded on all four sides but on no diagonal: every quarter is an inner corner */
+constexpr int INNER_CORNERS = BLOB_N | BLOB_E | BLOB_S | BLOB_W;
+
+
+std::vector<LayoutCell> rpgMakerCells() {
+    std::vector<LayoutCell> cells = {{0, 0, 0}, {1, 0, INNER_CORNERS}};
+    for (const LayoutCell& c : island(2, 2, 0, 1))
+        cells.push_back(c);
+    return cells;
+}
+
+
+std::vector<LayoutCell> rpgMakerXpCells() {
+    std::vector<LayoutCell> cells = {{0, 0, 0}, {2, 0, INNER_CORNERS}};
+    for (const LayoutCell& c : island(3, 3, 0, 1))
+        cells.push_back(c);
+    return cells;
+}
+
 } // namespace
 
 
@@ -291,6 +327,8 @@ const std::vector<LayoutInfo>& layouts() {
         {Layout::Blob, "blob", TileKind::Blob, 8, 6, true, rowsOf(blobWithEmpty(), 8)},
         {Layout::GameMaker, "gamemaker", TileKind::Blob, 8, 6, false, rowsOf(blobTiles(), 8, 1)},
         {Layout::GameMaker16, "gamemaker16", TileKind::Corner, 8, 3, false, rowsOf(gameMaker16Tiles(), 8, 1)},
+        {Layout::RpgMaker, "rpgmaker", TileKind::Blob, 2, 3, false, rpgMakerCells()},
+        {Layout::RpgMakerXp, "rpgmaker-xp", TileKind::Blob, 3, 4, false, rpgMakerXpCells()},
     };
     return all;
 }

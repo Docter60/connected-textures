@@ -197,6 +197,19 @@ enum class Layout {
      * the 16 corner tiles follow in template order (the painted terrain is the top texture)
      */
     GameMaker16,
+
+    /**
+     * An RPG Maker MV, MZ, VX or VX Ace autotile (one A2 block of 2x3 tiles): the palette tile,
+     * the inner corners, and a 2x2 island. RPG Maker builds every tile from their quarters.
+     * Tiles are 48 px in MV and MZ, 32 px in VX and VX Ace.
+     */
+    RpgMaker,
+
+    /**
+     * An RPG Maker XP autotile (3x4 tiles of 32 px): the palette tile, an unused cell, the inner
+     * corners, and a 3x3 island
+     */
+    RpgMakerXp,
 };
 
 

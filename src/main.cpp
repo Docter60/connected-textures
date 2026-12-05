@@ -161,6 +161,12 @@ int run(int argc, char* argv[]) {
             warnings.push_back(message.str());
         }
     }
+    if (options.layout == ct::Layout::RpgMaker && !(width == height && (width == 48 || width == 32)))
+        warnings.push_back("RPG Maker MV and MZ use 48x48 tiles, VX and VX Ace 32x32; these are " +
+                           std::to_string(width) + "x" + std::to_string(height));
+    if (options.layout == ct::Layout::RpgMakerXp && !(width == 32 && height == 32))
+        warnings.push_back("RPG Maker XP uses 32x32 tiles; these are " + std::to_string(width) + "x" +
+                           std::to_string(height));
     if (settings.dither == ct::Dither::Ordered && (width % 8 != 0 || height % 8 != 0))
         warnings.push_back("ordered dithering only lines up across tiles when the tile size is a multiple of 8");
     for (const std::string& warning : warnings)

@@ -94,6 +94,8 @@ if(BUILD_TESTING)
     add_test(NAME cli_gamemaker16 COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/gamemaker16.png --layout gamemaker16)
     add_test(NAME cli_rejects_variants_for_gamemaker
              COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/x.png --layout gamemaker --variants 2)
+    add_test(NAME cli_rpgmaker COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/rpgmaker.png --layout rpgmaker)
+    add_test(NAME cli_rpgmaker_xp COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/rpgmaker_xp.png --layout rpgmaker-xp)
     add_test(NAME cli_help COMMAND ct --help)
     add_test(NAME cli_rejects_missing_image COMMAND ct -t missing.png -b missing.png -o ${CT_TEST_OUT}/x.png)
     add_test(NAME cli_rejects_unknown_option COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/x.png --bogus 1)
