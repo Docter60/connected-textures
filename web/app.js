@@ -16,6 +16,8 @@ const EXPORTS = [
   ["GameMaker shader .vsh", "gm-shader-vsh", ".vsh", "sheet", "shd_"],
   ["GameMaker shader .fsh", "gm-shader-fsh", ".fsh", "sheet", "shd_"],
   ["GameMaker shader setup", "gm-shader-setup", "_setup.gml", "sheet", "shd_"],
+  ["Unity rule tiles", "unity", "", "sheet"],
+  ["LDtk project", "ldtk", ".ldtk", "sheet"],
   ["Tiled tile set", "tiled", ".tsx", "sheet"],
   ["JSON description", "json", ".json", "sheet"],
   ["GLSL shader", "glsl", ".frag", "sheet"],
@@ -200,8 +202,17 @@ function saveExport([label, kind, suffix, image, prefix = ""]) {
     status(`${label}: ${ct.UTF8ToString(ct._ct_web_error())}`, "error");
     return;
   }
+  const text = ct.UTF8ToString(pointer);
+  if (kind === "unity") {
+    // Several files: name \x1f text \x1e ...; Unity wants them beside the sheet in Assets
+    const files = text.split("\x1e").filter((f) => f).map((f) => f.split("\x1f"));
+    files.forEach(([file, contents], i) =>
+      setTimeout(() => download(file, new Blob([contents], { type: "text/plain" })), i * 200));
+    status(`Saved ${files.map((f) => f[0]).join(", ")}. Put them in Assets beside ${imageName} (Save PNG).`);
+    return;
+  }
   const file = prefix ? prefix + fileName(suffix) : fileName(suffix);
-  download(file, new Blob([ct.UTF8ToString(pointer)], { type: "text/plain" }));
+  download(file, new Blob([text], { type: "text/plain" }));
   status(`Saved ${file}` + (image === "mask" || kind.includes("shader") || kind === "glsl"
     ? `. It draws with ${fileName("_mask.png")} (Save mask).` : `. It refers to ${imageName} (Save PNG).`));
 }

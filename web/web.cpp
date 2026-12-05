@@ -102,9 +102,9 @@ void checkExport(const Result& r, const std::string& k) {
         throw std::invalid_argument("GameMaker 1 scripts place still tiles, and blob and path tiles of two terrains only");
     if (k == "gml1" && !corner && set.variants > 1)
         throw std::invalid_argument("GameMaker 1 scripts place blob and path tiles of a single variant");
-    if (set.isometric && (k == "gamemaker" || script || shader))
-        throw std::invalid_argument("Isometric sets work with Tiled, Godot and JSON; the scripts and shaders are for "
-                                    "square tiles");
+    if (set.isometric && (k == "gamemaker" || script || shader || k == "unity" || k == "ldtk"))
+        throw std::invalid_argument("Isometric sets work with Tiled, Godot and JSON; the other files are for square "
+                                    "tiles");
     if (shader) {
         if (rpgMaker)
             throw std::invalid_argument("RPG Maker layouts are drawn by RPG Maker itself, not by shaders");
@@ -230,7 +230,8 @@ CT_WEB const uint8_t* ct_web_mask_pixels(Result* r) {
 /**
  * An engine file for the sheet saved as `image`: "tiled", "godot", "gamemaker", "json", "gml",
  * "gml1", "gdscript", "godot-shader", "glsl", or the GameMaker shader shd_<name> as
- * "gm-shader-vsh", "gm-shader-fsh" and "gm-shader-setup". The shaders draw with the mask sheet:
+ * "gm-shader-vsh", "gm-shader-fsh" and "gm-shader-setup", "ldtk", or "unity": several files, each
+ * its name, '\x1f' and its text, followed by '\x1e'. The shaders draw with the mask sheet:
  * give its name as `image` for a Godot tile set that uses it.
  *
  * @return the text, or null if this set cannot have that file (see ct_web_error)
@@ -268,7 +269,14 @@ CT_WEB const char* ct_web_export(Result* r, const char* kind, const char* image)
             r->text = ct::godotShader(r->set, info);
         else if (k == "glsl")
             r->text = ct::glslShader(r->set, info);
-        else if (k == "gm-shader-vsh" || k == "gm-shader-fsh" || k == "gm-shader-setup") {
+        else if (k == "ldtk")
+            r->text = ct::ldtkProject(r->set, r->layout, info);
+        else if (k == "unity") {
+            // Several files: name, unit separator, text, record separator, ...
+            r->text.clear();
+            for (const ct::ExportFile& file : ct::unityRuleTiles(r->set, r->layout, info))
+                r->text += file.path + "\x1f" + file.text + "\x1e";
+        } else if (k == "gm-shader-vsh" || k == "gm-shader-fsh" || k == "gm-shader-setup") {
             const ct::GameMakerShader shader = ct::gameMakerShader(r->set, info, "shd_" + info.name);
             r->text = k == "gm-shader-vsh" ? shader.vertex : k == "gm-shader-fsh" ? shader.fragment : shader.setup;
         }

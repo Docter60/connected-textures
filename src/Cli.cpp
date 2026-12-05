@@ -80,6 +80,10 @@ void printUsage(std::ostream& out) {
            "                           ds_grid of terrains, for code-generated maps\n"
            "      --gml1 <path.gml>    GameMaker 1 script that places tiles from a ds_grid\n"
            "      --json <path.json>   description of every tile in the sheet, for your own code\n"
+           "      --unity              Unity rule tiles (2D Tilemap Extras): <output>.png.meta, which\n"
+           "                           slices the sheet, and <output>_<terrain>.asset per terrain\n"
+           "      --ldtk <path.ldtk>   LDtk project with an IntGrid layer whose auto rules paint the\n"
+           "                           tiles\n"
            "Runtime shaders, which mix the textures in the game by the mask sheet (written too):\n"
            "      --godot-shader <path.gdshader>\n"
            "                           Godot 4 shader for a TileMapLayer (with --godot, also writes\n"
@@ -244,10 +248,14 @@ CliOptions parseCommandLine(int argc, const char* const argv[]) {
             (name == "help" ? options.help : options.version) = true;
             continue;
         }
-        if (name == "split" || name == "mask" || name == "isometric" || name == "watch") {
+        if (name == "split" || name == "mask" || name == "isometric" || name == "watch" || name == "unity") {
             if (inlineValue)
                 throw UsageError("--" + name + " does not take a value");
-            (name == "split" ? options.split : name == "mask" ? options.mask : name == "watch" ? options.watch : options.isometric) = true;
+            (name == "split"     ? options.split
+             : name == "mask"    ? options.mask
+             : name == "watch"   ? options.watch
+             : name == "unity"   ? options.unity
+                                 : options.isometric) = true;
             continue;
         }
 
@@ -339,6 +347,8 @@ CliOptions parseCommandLine(int argc, const char* const argv[]) {
             options.heights = splitPaths(value());
         } else if (name == "json") {
             options.json = value();
+        } else if (name == "ldtk") {
+            options.ldtk = value();
         } else if (name == "tile-seed") {
             // "id=seed" pairs separated by commas
             const std::string text = value();

@@ -157,6 +157,16 @@ void writeExports(const ct::CliOptions& options, const ct::TileSet& set, int she
         fs::path file = target(options.json);
         writeText(file, ct::sheetJson(set, options.layout, info));
     }
+    if (!options.ldtk.empty()) {
+        fs::path file = target(options.ldtk);
+        writeText(file, ct::ldtkProject(set, options.layout, info));
+    }
+    if (options.unity) {
+        // Unity keeps import settings beside the image, and the rule tiles go with it
+        info.image = output.filename().string();
+        for (const ct::ExportFile& file : ct::unityRuleTiles(set, options.layout, info))
+            writeText(output.parent_path() / file.path, file.text);
+    }
 
     // Runtime shaders, and a Godot tile set for the mask sheet they draw with
     const fs::path mask = appendToStem(output, "_mask");
@@ -378,6 +388,15 @@ void generate(ct::CliOptions options, std::vector<fs::path>& sheets) {
         throw ct::UsageError("--gml1 places blob and path tiles of a single variant");
     if (settings.padding > 0 && (options.layout == ct::Layout::RpgMaker || options.layout == ct::Layout::RpgMakerXp))
         throw ct::UsageError("RPG Maker autotiles cannot have padding");
+    if ((options.unity || !options.ldtk.empty()) && (rpgMaker || options.isometric))
+        throw ct::UsageError("--unity and --ldtk are for square tiles in layouts other than RPG Maker's");
+    if (options.unity && layout.kind == ct::TileKind::Corner && terrainCount > 2)
+        throw ct::UsageError("--unity with a corner layout needs two terrains (Unity rule tiles only tell their own "
+                             "cells from others); use --layout blob or paths for more");
+    if (!options.ldtk.empty() && layout.kind != ct::TileKind::Corner && terrainCount > 2)
+        throw ct::UsageError("--ldtk with blob and path layouts needs two terrains; use --layout dual for more");
+    if (!options.ldtk.empty() && width != height)
+        throw ct::UsageError("--ldtk needs square tiles");
     const bool shaders = !options.godotShader.empty() || !options.gmShader.empty() || !options.glsl.empty();
     if (options.isometric) {
         if (width != height)

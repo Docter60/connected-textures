@@ -68,6 +68,8 @@ struct CliOptions {
     fs::path gmShader;    ///< GameMaker runtime shader to write (.vsh, .fsh and setup GML)
     fs::path glsl;        ///< GLSL runtime shader to write
     fs::path json;      ///< sheet description to write
+    bool unity = false; ///< write Unity rule tiles and import settings next to the sheet
+    fs::path ldtk;      ///< LDtk project to write
     fs::path edgeTexture;  ///< texture for the band along the seams
     fs::path cliffTexture; ///< texture for cliff walls
     std::map<int, uint64_t> tileSeeds; ///< --tile-seed: seeds of single tiles by id

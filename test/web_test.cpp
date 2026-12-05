@@ -83,6 +83,11 @@ int main() {
         check(contains(ct_web_export(dual, "gm-shader-fsh", "tiles.png"), "gl_FragColor"), "GameMaker fragment shader");
         check(contains(ct_web_export(dual, "gm-shader-vsh", "tiles.png"), "gl_Position"), "GameMaker vertex shader");
         check(contains(ct_web_export(dual, "gm-shader-setup", "tiles.png"), "shd_tiles"), "GameMaker shader setup");
+        check(contains(ct_web_export(dual, "ldtk", "tiles.png"), "\"jsonVersion\""), "LDtk project");
+        const char* unity = ct_web_export(dual, "unity", "tiles.png");
+        check(contains(unity, "tiles.png.meta\x1f") && contains(unity, "tiles_sand.asset\x1f") &&
+                  contains(unity, "tiles_grass.asset.meta\x1f"),
+              "Unity files");
         check(ct_web_export(dual, "gamemaker", "tiles.png") == nullptr, "GameMaker auto tiles need a GameMaker layout");
         check(ct_web_export(dual, "nonsense", "tiles.png") == nullptr, "unknown file kind");
         // the same seed gives the same sheet
@@ -110,6 +115,7 @@ int main() {
     CtWebResult* iso = ct_web_generate(2, two, size, size, "", "dual", 1, 1, "", 1);
     check(iso && ct_web_sheet_width(iso) > 0, "isometric");
     check(iso && ct_web_export(iso, "gml", "tiles.png") == nullptr, "no GML for isometric sets");
+    check(iso && ct_web_export(iso, "unity", "tiles.png") == nullptr, "no Unity files for isometric sets");
     ct_web_free(iso);
 
     // Mistakes come back as messages

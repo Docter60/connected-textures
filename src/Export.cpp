@@ -5,10 +5,14 @@
  */
 #include "Export.h"
 
+#include <algorithm>
 #include <array>
 #include <cctype>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
+#include <map>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 
@@ -476,6 +480,458 @@ std::string sheetJson(const TileSet& set, Layout layout, const ExportInfo& info)
     }
     out << "\n  ]\n}\n";
     return out.str();
+}
+
+
+namespace {
+
+/** FNV-1a: stable ids for Unity and LDtk from names */
+uint64_t stableHash(const std::string& text, uint64_t basis = 14695981039346656037ull) {
+    uint64_t h = basis;
+    for (unsigned char c : text) {
+        h ^= c;
+        h *= 1099511628211ull;
+    }
+    // Mix the bits, as FNV alone leaves similar names with similar hashes
+    h ^= h >> 33;
+    h *= 0xff51afd7ed558ccdull;
+    h ^= h >> 33;
+    return h;
+}
+
+std::string hexDigits(uint64_t value, int digits) {
+    std::string out(digits, '0');
+    for (int i = digits - 1; i >= 0; --i, value >>= 4)
+        out[i] = "0123456789abcdef"[value & 15];
+    return out;
+}
+
+/** A Unity GUID: 32 lowercase hex digits */
+std::string unityGuid(const std::string& key) {
+    return hexDigits(stableHash(key), 16) + hexDigits(stableHash(key, 0x9e3779b97f4a7c15ull), 16);
+}
+
+/** A UUID (version 4 layout) for LDtk */
+std::string uuid(const std::string& key) {
+    std::string h = unityGuid(key);
+    h[12] = '4';
+    h[16] = "89ab"[h[16] % 4];
+    return h.substr(0, 8) + "-" + h.substr(8, 4) + "-" + h.substr(12, 4) + "-" + h.substr(16, 4) + "-" + h.substr(20);
+}
+
+/** A name with only letters, digits, '_' and '-' */
+std::string fileSafe(const std::string& text) {
+    std::string out;
+    for (unsigned char c : text)
+        out += std::isalnum(c) || c == '_' || c == '-' ? (char)c : '_';
+    return out.empty() ? "terrain" : out;
+}
+
+/** A neighbour that a rule checks: offset (y down) and whether it must hold the same terrain */
+struct RuleNeighbour {
+    int dx, dy;
+    bool same;
+};
+
+/**
+ * The neighbours a blob or path tile's mask asks for: sides always; diagonals only where both
+ * sides beside them are the same terrain (otherwise they do not matter)
+ */
+std::vector<RuleNeighbour> blobNeighbours(int mask, bool path) {
+    static const int offsets[8][2] = {{0, -1}, {1, -1}, {1, 0}, {1, 1}, {0, 1}, {-1, 1}, {-1, 0}, {-1, -1}};
+    std::vector<RuleNeighbour> out;
+    for (int i = 0; i < 8; ++i) {
+        const bool diagonal = i % 2 == 1;
+        if (diagonal && (path || !((mask >> (i - 1)) & 1) || !((mask >> ((i + 1) % 8)) & 1)))
+            continue;
+        out.push_back({offsets[i][0], offsets[i][1], ((mask >> i) & 1) != 0});
+    }
+    return out;
+}
+
+/** Tiles of a set grouped by id: the first-frame cell of each variant, and each frame of the first variant */
+struct TileCells {
+    std::vector<const SheetCell*> variants, frames;
+};
+
+std::map<int, TileCells> tileCells(const std::vector<SheetCell>& cells) {
+    std::map<int, TileCells> out;
+    for (const SheetCell& cell : cells) {
+        if (cell.id == NO_TILE)
+            continue;
+        TileCells& tile = out[cell.id];
+        if (cell.frame == 0)
+            tile.variants.push_back(&cell);
+        if (cell.variant == 0)
+            tile.frames.push_back(&cell);
+    }
+    for (auto& [id, tile] : out) {
+        std::sort(tile.variants.begin(), tile.variants.end(),
+                  [](const SheetCell* a, const SheetCell* b) { return a->variant < b->variant; });
+        std::sort(tile.frames.begin(), tile.frames.end(),
+                  [](const SheetCell* a, const SheetCell* b) { return a->frame < b->frame; });
+    }
+    return out;
+}
+
+void checkRuleExport(const TileSet& set, Layout layout, const char* what) {
+    if (set.isometric)
+        throw std::invalid_argument(std::string(what) + " files are for square tiles, not isometric ones");
+    if (layout == Layout::RpgMaker || layout == Layout::RpgMakerXp)
+        throw std::invalid_argument(std::string("RPG Maker autotiles are drawn by RPG Maker; use another layout for ") +
+                                    what);
+}
+
+} // namespace
+
+
+std::vector<ExportFile> unityRuleTiles(const TileSet& set, Layout layout, const ExportInfo& info) {
+    checkRuleExport(set, layout, "Unity");
+    const bool corner = set.kind == TileKind::Corner;
+    if (corner && set.terrains > 2)
+        throw std::invalid_argument("Unity rule tiles only tell their own cells from others, so corner sets need two "
+                                    "terrains; use the blob or paths layout for more");
+    const std::vector<SheetCell> cells = sheetCells(set, layout);
+    const SheetGrid grid = sheetGrid(set, layout);
+    const std::map<int, TileCells> tiles = tileCells(cells);
+    const std::string imageFile = fs::path(info.image).filename().string();
+    const std::string textureGuid = unityGuid("texture/" + imageFile);
+
+    // A sprite per tile, named <name>_<index>, with a unique non-zero 32-bit id
+    std::map<const SheetCell*, int64_t> spriteIds;
+    std::set<int64_t> used;
+    for (const SheetCell& cell : cells) {
+        if (cell.id == NO_TILE)
+            continue;
+        int64_t id = (int32_t)(uint32_t)stableHash(imageFile + "/" + std::to_string(tileIndex(cell, grid)));
+        while (id == 0 || used.count(id))
+            id = (int32_t)(uint32_t)(id + 1);
+        used.insert(id);
+        spriteIds[&cell] = id;
+    }
+    auto spriteRef = [&](const SheetCell* cell) {
+        return "{fileID: " + std::to_string(spriteIds.at(cell)) + ", guid: " + textureGuid + ", type: 3}";
+    };
+
+    std::vector<ExportFile> files;
+
+    // The texture's import settings (Unity 2021.3's format; later versions upgrade it)
+    int maxSize = 2048;
+    while (maxSize < std::max(info.imageWidth, info.imageHeight) && maxSize < 16384)
+        maxSize *= 2;
+    std::ostringstream meta;
+    meta << "fileFormatVersion: 2\n"
+         << "guid: " << textureGuid << "\n"
+         << "TextureImporter:\n"
+         << "  internalIDToNameTable: []\n"
+         << "  externalObjects: {}\n"
+         << "  serializedVersion: 12\n"
+         << "  mipmaps:\n"
+         << "    mipMapMode: 0\n    enableMipMap: 0\n    sRGBTexture: 1\n    linearTexture: 0\n    fadeOut: 0\n"
+         << "    borderMipMap: 0\n    mipMapsPreserveCoverage: 0\n    alphaTestReferenceValue: 0.5\n"
+         << "    mipMapFadeDistanceStart: 1\n    mipMapFadeDistanceEnd: 3\n"
+         << "  bumpmap:\n"
+         << "    convertToNormalMap: 0\n    externalNormalMap: 0\n    heightScale: 0.25\n    normalMapFilter: 0\n"
+         << "  isReadable: 0\n  streamingMipmaps: 0\n  streamingMipmapsPriority: 0\n  vTOnly: 0\n"
+         << "  ignoreMasterTextureLimit: 0\n  grayScaleToAlpha: 0\n  generateCubemap: 6\n  cubemapConvolution: 0\n"
+         << "  seamlessCubemap: 0\n  textureFormat: 1\n  maxTextureSize: " << maxSize << "\n"
+         << "  textureSettings:\n"
+         << "    serializedVersion: 2\n    filterMode: 0\n    aniso: 1\n    mipBias: 0\n    wrapU: 1\n    wrapV: 1\n"
+         << "    wrapW: 1\n"
+         << "  nPOTScale: 0\n  lightmap: 0\n  compressionQuality: 50\n  spriteMode: 2\n  spriteExtrude: 1\n"
+         << "  spriteMeshType: 0\n  alignment: 0\n  spritePivot: {x: 0.5, y: 0.5}\n"
+         << "  spritePixelsToUnits: " << set.tileWidth << "\n"
+         << "  spriteBorder: {x: 0, y: 0, z: 0, w: 0}\n  spriteGenerateFallbackPhysicsShape: 1\n  alphaUsage: 1\n"
+         << "  alphaIsTransparency: 1\n  spriteTessellationDetail: -1\n  textureType: 8\n  textureShape: 1\n"
+         << "  singleChannelComponent: 0\n  flipbookRows: 1\n  flipbookColumns: 1\n  maxTextureSizeSet: 0\n"
+         << "  compressionQualitySet: 0\n  textureFormatSet: 0\n  ignorePngGamma: 0\n  applyGammaDecoding: 0\n"
+         << "  cookieLightType: 0\n"
+         << "  platformSettings:\n"
+         << "  - serializedVersion: 3\n    buildTarget: DefaultTexturePlatform\n    maxTextureSize: " << maxSize << "\n"
+         << "    resizeAlgorithm: 0\n    textureFormat: -1\n    textureCompression: 0\n    compressionQuality: 50\n"
+         << "    crunchedCompression: 0\n    allowsAlphaSplitting: 0\n    overridden: 0\n"
+         << "    androidETC2FallbackOverride: 0\n    forceMaximumCompressionQuality_BC6H_BC7: 0\n"
+         << "  spriteSheet:\n"
+         << "    serializedVersion: 2\n"
+         << "    sprites:\n";
+    const std::string prefix = fs::path(imageFile).stem().string();
+    for (const SheetCell& cell : cells) {
+        if (cell.id == NO_TILE)
+            continue;
+        const int x = info.padding + cell.column * (set.tileWidth + 2 * info.padding);
+        const int top = info.padding + cell.row * (set.tileHeight + 2 * info.padding);
+        meta << "    - serializedVersion: 2\n"
+             << "      name: " << prefix << "_" << tileIndex(cell, grid) << "\n"
+             << "      rect:\n"
+             << "        serializedVersion: 2\n"
+             << "        x: " << x << "\n"
+             // Unity measures from the bottom of the image
+             << "        y: " << info.imageHeight - top - set.tileHeight << "\n"
+             << "        width: " << set.tileWidth << "\n"
+             << "        height: " << set.tileHeight << "\n"
+             << "      alignment: 0\n      pivot: {x: 0.5, y: 0.5}\n      border: {x: 0, y: 0, z: 0, w: 0}\n"
+             << "      outline: []\n      physicsShape: []\n      tessellationDetail: 0\n      bones: []\n"
+             << "      spriteID: " << unityGuid("sprite/" + imageFile + "/" + std::to_string(tileIndex(cell, grid)))
+             << "\n      internalID: " << spriteIds.at(&cell) << "\n"
+             << "      vertices: []\n      indices: \n      edges: []\n      weights: []\n";
+    }
+    meta << "    outline: []\n    physicsShape: []\n    bones: []\n"
+         << "    spriteID: " << unityGuid("sheet/" + imageFile) << "\n"
+         << "    internalID: 0\n    vertices: []\n    indices: \n    edges: []\n    weights: []\n"
+         << "    secondaryTextures: []\n"
+         << "    nameFileIdTable:\n";
+    for (const SheetCell& cell : cells)
+        if (cell.id != NO_TILE)
+            meta << "      " << prefix << "_" << tileIndex(cell, grid) << ": " << spriteIds.at(&cell) << "\n";
+    meta << "  spritePackingTag: \n  pSDRemoveMatte: 0\n  pSDShowRemoveMatteOption: 0\n  userData: \n"
+         << "  assetBundleName: \n  assetBundleVariant: \n";
+    files.push_back({imageFile + ".meta", meta.str()});
+
+    // A rule tile per terrain
+    struct Rule {
+        int id;
+        std::vector<RuleNeighbour> neighbours;
+    };
+    for (int t = 0; t < set.terrains; ++t) {
+        std::vector<Rule> rules;
+        if (corner) {
+            // The cell is the tile's top-left corner; its neighbours right, below and diagonally
+            // below hold the other corners (Unity's y is up)
+            for (const SheetCell& cell : cells) {
+                if (!paintable(set, cell) || cell.variant != 0)
+                    continue;
+                const CornerTile c = set.cornerTile(cell.id);
+                if (c.corners[0] != t)
+                    continue;
+                rules.push_back({cell.id, {{1, 0, c.corners[1] == t}, {0, 1, c.corners[2] == t}, {1, 1, c.corners[3] == t}}});
+            }
+        } else if (t == 0) {
+            // The gamemaker layout has no plain bottom tile: GameMaker draws it on a layer below
+            if (tiles.count(BLOB_EMPTY))
+                rules.push_back({BLOB_EMPTY, {}});
+        } else if (!set.layered) {
+            for (const SheetCell& cell : cells)
+                if (paintable(set, cell) && cell.variant == 0 && cell.id != BLOB_EMPTY)
+                    rules.push_back({cell.id, blobNeighbours(cell.id, set.kind == TileKind::Path)});
+        } else {
+            for (const SheetCell& cell : cells)
+                if (paintable(set, cell) && cell.variant == 0 && cell.id != BLOB_EMPTY && set.blobTerrain(cell.id) == t)
+                    rules.push_back({cell.id, blobNeighbours(cell.id % BLOB_LAYER_STRIDE, set.kind == TileKind::Path)});
+        }
+        if (rules.empty())
+            continue;
+
+        const std::string assetName = fileSafe(info.name) + "_" + fileSafe(info.terrainName(t));
+        const int plain = plainTile(set, t);
+        const TileCells& plainCells = tiles.at(tiles.count(plain) ? plain : rules[0].id);
+        std::ostringstream asset;
+        asset << "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!114 &11400000\n"
+              << "MonoBehaviour:\n"
+              << "  m_ObjectHideFlags: 0\n  m_CorrespondingSourceObject: {fileID: 0}\n  m_PrefabInstance: {fileID: 0}\n"
+              << "  m_PrefabAsset: {fileID: 0}\n  m_GameObject: {fileID: 0}\n  m_Enabled: 1\n  m_EditorHideFlags: 0\n"
+              << "  m_Script: {fileID: 11500000, guid: 9d1514134bc4fbd41bb739b1b9a49231, type: 3}\n"
+              << "  m_Name: " << assetName << "\n"
+              << "  m_EditorClassIdentifier: \n"
+              << "  m_DefaultSprite: " << spriteRef(plainCells.variants.at(0)) << "\n"
+              << "  m_DefaultGameObject: {fileID: 0}\n"
+              << "  m_DefaultColliderType: 0\n"
+              << "  m_TilingRules:\n";
+        for (size_t r = 0; r < rules.size(); ++r) {
+            const TileCells& tile = tiles.at(rules[r].id);
+            const bool animated = set.frames > 1, random = !animated && tile.variants.size() > 1;
+            const std::vector<const SheetCell*>& sprites = animated ? tile.frames : tile.variants;
+            asset << "  - m_Id: " << r << "\n"
+                  << "    m_Sprites:\n";
+            for (const SheetCell* sprite : random || animated ? sprites : std::vector<const SheetCell*>{sprites[0]})
+                asset << "    - " << spriteRef(sprite) << "\n";
+            // Animation speed multiplies the tile map's frame rate, 1 by default
+            const double speed = animated ? info.frameRate : 1.0;
+            asset << "    m_GameObject: {fileID: 0}\n"
+                  << "    m_MinAnimationSpeed: " << speed << "\n"
+                  << "    m_MaxAnimationSpeed: " << speed << "\n"
+                  << "    m_PerlinScale: 0.5\n"
+                  << "    m_Output: " << (animated ? 2 : random ? 1 : 0) << "\n"
+                  << "    m_ColliderType: 0\n"
+                  << "    m_RandomTransform: 0\n"
+                  << "    m_Neighbors: ";
+            // This = 1, NotThis = 2, as little-endian 32-bit hex
+            for (const RuleNeighbour& n : rules[r].neighbours)
+                asset << (n.same ? "01000000" : "02000000");
+            asset << "\n    m_NeighborPositions:";
+            if (rules[r].neighbours.empty())
+                asset << " []";
+            asset << "\n";
+            for (const RuleNeighbour& n : rules[r].neighbours)
+                asset << "    - {x: " << n.dx << ", y: " << -n.dy << ", z: 0}\n";
+            asset << "    m_RuleTransform: 0\n";
+        }
+        files.push_back({assetName + ".asset", asset.str()});
+        files.push_back({assetName + ".asset.meta",
+                         "fileFormatVersion: 2\nguid: " + unityGuid("ruletile/" + imageFile + "/" + assetName) +
+                             "\nNativeFormatImporter:\n  externalObjects: {}\n  mainObjectFileID: 11400000\n"
+                             "  userData: \n  assetBundleName: \n  assetBundleVariant: \n"});
+    }
+    return files;
+}
+
+
+std::string ldtkProject(const TileSet& set, Layout layout, const ExportInfo& info) {
+    checkRuleExport(set, layout, "LDtk");
+    const bool corner = set.kind == TileKind::Corner;
+    if (!corner && set.terrains > 2)
+        throw std::invalid_argument("LDtk rules for blob and path tiles need two terrains; use a corner layout (dual) "
+                                    "for more");
+    if (set.tileWidth != set.tileHeight)
+        throw std::invalid_argument("LDtk needs square tiles");
+    const std::vector<SheetCell> cells = sheetCells(set, layout);
+    const SheetGrid grid = sheetGrid(set, layout);
+    const std::map<int, TileCells> tiles = tileCells(cells);
+    const int size = set.tileWidth, n = set.terrains;
+    const std::string key = "ldtk/" + info.image;
+    int nextUid = 1;
+    const int tilesetUid = nextUid++, layerUid = nextUid++, levelUid = nextUid++;
+
+    // LDtk numbers tiles row by row over the whole sheet, as tileIndex does
+    auto tileRects = [&](int id) {
+        std::ostringstream out;
+        out << "[";
+        const TileCells& tile = tiles.at(id);
+        for (size_t v = 0; v < tile.variants.size(); ++v)
+            out << (v ? "," : "") << "[" << tileIndex(*tile.variants[v], grid) << "]";
+        return out.str() + "]";
+    };
+    auto identifier = [](const std::string& text) {
+        std::string out;
+        for (unsigned char c : text)
+            out += std::isalnum(c) ? (char)c : '_';
+        if (out.empty() || std::isdigit((unsigned char)out[0]))
+            out = "T_" + out;
+        return out;
+    };
+    // pattern: size x size values, row by row (y down); see LDtk's auto-layer rules
+    auto rule = [&](int id, int patternSize, const std::vector<int>& pattern, int outOfBounds, int offset) {
+        const int uid = nextUid++;
+        std::ostringstream out;
+        out << "{\"uid\":" << uid << ",\"active\":true,\"size\":" << patternSize << ",\"tileRectsIds\":" << tileRects(id)
+            << ",\"alpha\":1,\"chance\":1,\"breakOnMatch\":true,\"pattern\":[";
+        for (size_t i = 0; i < pattern.size(); ++i)
+            out << (i ? "," : "") << pattern[i];
+        out << "],\"flipX\":false,\"flipY\":false,\"xModulo\":1,\"yModulo\":1,\"xOffset\":0,\"yOffset\":0,"
+            << "\"tileXOffset\":" << offset << ",\"tileYOffset\":" << offset << ","
+            << "\"tileRandomXMin\":0,\"tileRandomXMax\":0,\"tileRandomYMin\":0,\"tileRandomYMax\":0,"
+            << "\"checker\":\"None\",\"tileMode\":\"Single\",\"pivotX\":0,\"pivotY\":0,\"outOfBoundsValue\":"
+            << outOfBounds << ",\"invalidated\":false,\"perlinActive\":false,\"perlinSeed\":" << (stableHash(key) % 9000000)
+            << ",\"perlinScale\":0.2,\"perlinOctaves\":2}";
+        return out.str();
+    };
+    auto group = [&](const std::string& name, const std::vector<std::string>& rules) {
+        std::ostringstream out;
+        out << "{\"uid\":" << nextUid++ << ",\"name\":" << jsonString(name)
+            << ",\"color\":null,\"icon\":null,\"active\":true,\"isOptional\":false,\"usesWizard\":false,"
+            << "\"requiredBiomeValues\":[],\"biomeRequirementMode\":0,\"rules\":[\n";
+        for (size_t i = 0; i < rules.size(); ++i)
+            out << "      " << rules[i] << (i + 1 < rules.size() ? ",\n" : "\n");
+        return out.str() + "    ]}";
+    };
+
+    std::vector<std::string> groups;
+    if (corner) {
+        // A 3x3 pattern with the cell at its centre: the cell, the one right, the one below and
+        // the one below right are the tile's corners, drawn half a tile right and down
+        std::vector<std::string> rules;
+        for (const SheetCell& cell : cells) {
+            if (!paintable(set, cell) || cell.variant != 0)
+                continue;
+            const CornerTile c = set.cornerTile(cell.id);
+            std::vector<int> pattern(9, 0);
+            pattern[4] = c.corners[0] + 1;
+            pattern[5] = c.corners[1] + 1;
+            pattern[7] = c.corners[2] + 1;
+            pattern[8] = c.corners[3] + 1;
+            // Outside the level counts as more of the cell's own terrain
+            rules.push_back(rule(cell.id, 3, pattern, c.corners[0] + 1, size / 2));
+        }
+        groups.push_back(group("Corners", rules));
+    } else {
+        if (tiles.count(BLOB_EMPTY)) // not in the gamemaker layout
+            groups.push_back(group(info.terrainName(0), {rule(BLOB_EMPTY, 1, {1}, 1, 0)}));
+        std::vector<std::string> rules;
+        for (const SheetCell& cell : cells) {
+            if (!paintable(set, cell) || cell.variant != 0 || cell.id == BLOB_EMPTY)
+                continue;
+            std::vector<int> pattern(9, 0);
+            pattern[4] = 2;
+            for (const RuleNeighbour& nb : blobNeighbours(cell.id, set.kind == TileKind::Path))
+                pattern[(nb.dy + 1) * 3 + nb.dx + 1] = nb.same ? 2 : -2;
+            rules.push_back(rule(cell.id, 3, pattern, 2, 0));
+        }
+        groups.push_back(group(info.terrainName(1), rules));
+    }
+
+    std::ostringstream values;
+    for (int t = 0; t < n; ++t)
+        values << (t ? "," : "") << "{\"value\":" << t + 1 << ",\"identifier\":" << jsonString(identifier(info.terrainName(t)))
+               << ",\"color\":" << jsonString(set.has(plainTile(set, t)) ? hexColor(averageColor(set.image(plainTile(set, t))))
+                                                                         : std::string("#808080"))
+               << ",\"tile\":null,\"groupUid\":0}";
+
+    const int levelCells = 16;
+    std::ostringstream out;
+    out << "{\n"
+        << "  \"__header__\": {\"fileType\":\"LDtk Project JSON\",\"app\":\"LDtk\",\"doc\":\"https://ldtk.io/json\","
+        << "\"schema\":\"https://ldtk.io/files/JSON_SCHEMA.json\",\"appAuthor\":\"Sebastien 'deepnight' Benard\","
+        << "\"appVersion\":\"1.5.3\",\"url\":\"https://ldtk.io\"},\n"
+        << "  \"iid\": " << jsonString(uuid(key)) << ",\n"
+        << "  \"jsonVersion\": \"1.5.3\",\n"
+        << "  \"appBuildId\": 473702,\n"
+        << "  \"nextUid\": @NEXTUID@,\n"
+        << "  \"identifierStyle\": \"Capitalize\",\n"
+        << "  \"toc\": [],\n"
+        << "  \"worldLayout\": \"Free\",\n"
+        << "  \"worldGridWidth\": " << size * levelCells << ",\n"
+        << "  \"worldGridHeight\": " << size * levelCells << ",\n"
+        << "  \"defaultLevelWidth\": " << size * levelCells << ",\n"
+        << "  \"defaultLevelHeight\": " << size * levelCells << ",\n"
+        << "  \"defaultPivotX\": 0,\n  \"defaultPivotY\": 0,\n"
+        << "  \"defaultGridSize\": " << size << ",\n"
+        << "  \"defaultEntityWidth\": " << size << ",\n  \"defaultEntityHeight\": " << size << ",\n"
+        << "  \"bgColor\": \"#40465B\",\n  \"defaultLevelBgColor\": \"#696A79\",\n"
+        << "  \"minifyJson\": false,\n  \"externalLevels\": false,\n  \"exportTiled\": false,\n"
+        << "  \"simplifiedExport\": false,\n  \"imageExportMode\": \"None\",\n  \"exportLevelBg\": true,\n"
+        << "  \"pngFilePattern\": null,\n  \"backupOnSave\": false,\n  \"backupLimit\": 10,\n"
+        << "  \"backupRelPath\": null,\n  \"levelNamePattern\": \"%world_Level_%idx\",\n  \"tutorialDesc\": null,\n"
+        << "  \"customCommands\": [],\n  \"flags\": [],\n"
+        << "  \"defs\": {\n"
+        << "    \"layers\": [{\"__type\":\"IntGrid\",\"identifier\":" << jsonString(identifier(info.name))
+        << ",\"type\":\"IntGrid\",\"uid\":" << layerUid << ",\"doc\":null,\"uiColor\":null,\"gridSize\":" << size
+        << ",\"guideGridWid\":0,\"guideGridHei\":0,\"displayOpacity\":1,\"inactiveOpacity\":1,\"hideInList\":false,"
+        << "\"hideFieldsWhenInactive\":true,\"canSelectWhenInactive\":true,\"renderInWorldView\":true,\"pxOffsetX\":0,"
+        << "\"pxOffsetY\":0,\"parallaxFactorX\":0,\"parallaxFactorY\":0,\"parallaxScaling\":true,\"requiredTags\":[],"
+        << "\"excludedTags\":[],\"autoTilesKilledByOtherLayerUid\":null,\"uiFilterTags\":[],\"useAsyncRender\":false,"
+        << "\"intGridValues\":[" << values.str() << "],\"intGridValuesGroups\":[],\"autoRuleGroups\":[\n    ";
+    for (size_t g = 0; g < groups.size(); ++g)
+        out << (g ? ",\n    " : "") << groups[g];
+    out << "\n    ],\"autoSourceLayerDefUid\":null,\"tilesetDefUid\":" << tilesetUid
+        << ",\"tilePivotX\":0,\"tilePivotY\":0,\"biomeFieldUid\":null}],\n"
+        << "    \"entities\": [],\n"
+        << "    \"tilesets\": [{\"__cWid\":" << grid.columns << ",\"__cHei\":" << grid.rows
+        << ",\"identifier\":" << jsonString(identifier(info.name)) << ",\"uid\":" << tilesetUid
+        << ",\"relPath\":" << jsonString(info.image) << ",\"embedAtlas\":null,\"pxWid\":" << info.imageWidth
+        << ",\"pxHei\":" << info.imageHeight << ",\"tileGridSize\":" << size << ",\"spacing\":" << 2 * info.padding
+        << ",\"padding\":" << info.padding << ",\"tags\":[],\"tagsSourceEnumUid\":null,\"enumTags\":[],"
+        << "\"customData\":[],\"savedSelections\":[],\"cachedPixelData\":null}],\n"
+        << "    \"enums\": [],\n    \"externalEnums\": [],\n    \"levelFields\": []\n"
+        << "  },\n"
+        << "  \"levels\": [{\"identifier\":\"Level_0\",\"iid\":" << jsonString(uuid(key + "/level")) << ",\"uid\":"
+        << levelUid << ",\"worldX\":0,\"worldY\":0,\"worldDepth\":0,\"pxWid\":" << size * levelCells
+        << ",\"pxHei\":" << size * levelCells << ",\"bgColor\":null,\"useAutoIdentifier\":true,\"fieldInstances\":[],"
+        << "\"layerInstances\":[],\"externalRelPath\":null,\"__neighbours\":[]}],\n"
+        << "  \"worlds\": [],\n"
+        << "  \"dummyWorldIid\": " << jsonString(uuid(key + "/world")) << "\n"
+        << "}\n";
+    std::string text = out.str();
+    text.replace(text.find("@NEXTUID@"), 9, std::to_string(nextUid));
+    return text;
 }
 
 

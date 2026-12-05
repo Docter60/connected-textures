@@ -79,4 +79,47 @@ std::string gameMakerAutoTile(const TileSet& set, Layout layout, const ExportInf
 std::string sheetJson(const TileSet& set, Layout layout, const ExportInfo& info);
 
 
+/** A file to write: a path relative to the sheet's folder, and its text */
+struct ExportFile {
+    std::string path;
+    std::string text;
+};
+
+
+/**
+ * Unity rule tiles (the RuleTile of the 2D Tilemap Extras package): the sheet's import settings,
+ * <image>.meta, which slice it into a sprite per tile, and a RuleTile asset per terrain,
+ * <name>_<terrain>.asset, with its .meta. Put them all in the Assets folder beside the sheet.
+ *
+ * Blob and path sets: paint each cell with its terrain's rule tile; a rule tile picks its sprite
+ * by which neighbours hold the same rule tile. Layered sets need a tile map per terrain, each
+ * painted with that terrain where the cell's terrain is that or higher, stacked in order.
+ * Corner sets (two terrains): paint every cell with one of the two rule tiles on a tile map whose
+ * Tile Anchor is (1, 0, 0), so that each cell draws the tile of its bottom-right corner (a dual
+ * grid). Variants become random sprites and frames an animation (of the first variant, when there
+ * are both). The gamemaker layout has no plain bottom tile, so there the bottom terrain needs a
+ * tile map of its own below. Unity ids are made from the names, so give different sheets
+ * different names.
+ *
+ * @throws std::invalid_argument for isometric and RPG Maker sets, and corner sets of more than
+ *         two terrains (rule tiles only tell their own cells from others)
+ */
+std::vector<ExportFile> unityRuleTiles(const TileSet& set, Layout layout, const ExportInfo& info);
+
+
+/**
+ * An LDtk project (.ldtk, LDtk 1.5) with the sheet as a tile set and an IntGrid layer whose
+ * auto-layer rules paint it: value t + 1 is terrain t. Corner sets draw each cell's tile at the
+ * cell's bottom-right corner (half a tile off, a dual grid), from the cell and its neighbours to
+ * the right and below, so the half tile along the level's top and left edges stays empty. Blob and
+ * path sets (two terrains) draw a tile per cell (cells of the bottom terrain stay empty in the
+ * gamemaker layout, which has no plain tile for them). Variants are picked at random; LDtk has no
+ * animated tiles, so only the first frame is used.
+ *
+ * @throws std::invalid_argument for isometric and RPG Maker sets, tiles that are not square, and
+ *         blob and path sets of more than two terrains
+ */
+std::string ldtkProject(const TileSet& set, Layout layout, const ExportInfo& info);
+
+
 } // namespace ct

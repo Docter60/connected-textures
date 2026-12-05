@@ -205,6 +205,22 @@ if(BUILD_TESTING)
     set(CT_TEST_OUT ${CMAKE_CURRENT_BINARY_DIR}/test_output)
     file(MAKE_DIRECTORY ${CT_TEST_OUT})
     set(CT_TEST_IMAGES -t ${CMAKE_CURRENT_SOURCE_DIR}/test/white128.png -b ${CMAKE_CURRENT_SOURCE_DIR}/test/black128.png)
+    # Unity rule tiles and LDtk rules, matched as the engines do on random maps
+    find_package(Python3 COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME engine_rules
+                 COMMAND Python3::Interpreter -I ${CMAKE_CURRENT_SOURCE_DIR}/test/engine_rules.py $<TARGET_FILE:ct>
+                         ${CMAKE_CURRENT_SOURCE_DIR}/test/white128.png ${CMAKE_CURRENT_SOURCE_DIR}/test/black128.png
+                         ${CT_TEST_OUT}/rules)
+    endif()
+    add_test(NAME cli_rejects_unity_for_three_corner_terrains
+             COMMAND ct --terrain ${CMAKE_CURRENT_SOURCE_DIR}/test/white128.png
+                        --terrain ${CMAKE_CURRENT_SOURCE_DIR}/test/black128.png
+                        --terrain ${CMAKE_CURRENT_SOURCE_DIR}/test/white128.png -o ${CT_TEST_OUT}/unity3.png --unity)
+    add_test(NAME cli_rejects_ldtk_for_isometric
+             COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/ldtk_iso.png --isometric --ldtk ${CT_TEST_OUT}/iso.ldtk)
+    set_tests_properties(cli_rejects_unity_for_three_corner_terrains cli_rejects_ldtk_for_isometric
+                         PROPERTIES WILL_FAIL TRUE)
     add_test(NAME cli_generates_sheet
              COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/sheet.png --seed 1 --split --preview ${CT_TEST_OUT}/preview.png)
     add_test(NAME cli_legacy_settings_and_layout
