@@ -88,11 +88,17 @@ if(BUILD_TESTING)
              COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/height.png --height 0.5
                      --top-height ${CMAKE_CURRENT_SOURCE_DIR}/test/white128.png
                      --bottom-height ${CMAKE_CURRENT_SOURCE_DIR}/test/black128.png)
+    add_test(NAME cli_blob COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/blob.png --layout blob --variants 2
+                                   --preview ${CT_TEST_OUT}/blob_preview.png)
+    add_test(NAME cli_gamemaker COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/gamemaker.png --layout gamemaker)
+    add_test(NAME cli_gamemaker16 COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/gamemaker16.png --layout gamemaker16)
+    add_test(NAME cli_rejects_variants_for_gamemaker
+             COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/x.png --layout gamemaker --variants 2)
     add_test(NAME cli_help COMMAND ct --help)
     add_test(NAME cli_rejects_missing_image COMMAND ct -t missing.png -b missing.png -o ${CT_TEST_OUT}/x.png)
     add_test(NAME cli_rejects_unknown_option COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/x.png --bogus 1)
     add_test(NAME cli_rejects_bad_setting COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/x.png --seam 1.5)
     set_tests_properties(cli_rejects_missing_image cli_rejects_unknown_option cli_rejects_bad_setting
-                     cli_rejects_variants_for_legacy
+                     cli_rejects_variants_for_legacy cli_rejects_variants_for_gamemaker
                          PROPERTIES WILL_FAIL TRUE)
 endif()

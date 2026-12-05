@@ -6,6 +6,7 @@
 #include "TileSet.h"
 
 #include <algorithm>
+#include <array>
 #include <stdexcept>
 
 #include "Parallel.h"
@@ -32,6 +33,105 @@ Image TileSet::layerImage(int id, int variant, int layer) const {
         return weightImage(weights(id, variant));
     return image(id, variant, layer);
 }
+
+
+int reduceBlobMask(int n) {
+    n &= 255;
+    if (!(n & BLOB_N) || !(n & BLOB_E))
+        n &= ~BLOB_NE;
+    if (!(n & BLOB_S) || !(n & BLOB_E))
+        n &= ~BLOB_SE;
+    if (!(n & BLOB_S) || !(n & BLOB_W))
+        n &= ~BLOB_SW;
+    if (!(n & BLOB_N) || !(n & BLOB_W))
+        n &= ~BLOB_NW;
+    return n;
+}
+
+
+const std::vector<int>& blobTiles() {
+    // GameMaker's 47-tile template, slot by slot, as the neighbours that are bottom texture
+    static const std::vector<int> tiles = [] {
+        constexpr int N = BLOB_N, NE = BLOB_NE, E = BLOB_E, SE = BLOB_SE, S = BLOB_S, SW = BLOB_SW, W = BLOB_W,
+                      NW = BLOB_NW;
+        std::vector<int> empty;
+        for (int corners = 0; corners < 16; ++corners) // slots 0-15: every side filled
+            empty.push_back((corners & 1 ? NW : 0) | (corners & 2 ? NE : 0) | (corners & 4 ? SE : 0) |
+                            (corners & 8 ? SW : 0));
+        const int rest[] = {
+            W, W | NE, W | SE, W | NE | SE,         // 16-19
+            N, N | SE, N | SW, N | SE | SW,         // 20-23
+            E, E | SW, E | NW, E | NW | SW,         // 24-27
+            S, S | NW, S | NE, S | NW | NE,         // 28-31
+            W | E, N | S,                           // 32-33
+            N | W, N | W | SE, N | E, N | E | SW,   // 34-37
+            S | E, S | E | NW, S | W, S | W | NE,   // 38-41
+            255 & ~S, 255 & ~E, 255 & ~N, 255 & ~W, // 42-45: only one side filled
+            255,                                    // 46: isolated
+        };
+        empty.insert(empty.end(), std::begin(rest), std::end(rest));
+        std::vector<int> result;
+        for (int e : empty)
+            result.push_back(reduceBlobMask(255 & ~e));
+        return result;
+    }();
+    return tiles;
+}
+
+
+GradientParams quarterParams(const GradientParams& params) {
+    GradientParams quarter = params;
+    quarter.width = params.width / 2;
+    quarter.height = params.height / 2;
+    quarter.blend = params.blend * 2.0;
+    quarter.roughness = params.roughness * 2.0;
+    quarter.scale = params.scale * 2.0;
+    return quarter;
+}
+
+
+namespace {
+
+/**
+ * The corner masks of the four quarter tiles of a blob tile, in the order top-left, top-right,
+ * bottom-left, bottom-right. A blob tile is cut into quarters by its centre lines; each quarter is
+ * a corner tile whose corners are the cell centre, two edge midpoints and a cell corner. The cell
+ * centre is top texture, an edge midpoint is top where the neighbour across that edge is, and a
+ * cell corner is top where all three neighbours around it are.
+ */
+std::array<int, 4> blobQuarters(int id) {
+    const bool n = id & BLOB_N, e = id & BLOB_E, s = id & BLOB_S, w = id & BLOB_W;
+    const bool ne = id & BLOB_NE, se = id & BLOB_SE, sw = id & BLOB_SW, nw = id & BLOB_NW;
+    auto mask = [](bool tl, bool tr, bool bl, bool br) {
+        return (tl ? (int)CORNER_TL : 0) | (tr ? (int)CORNER_TR : 0) | (bl ? (int)CORNER_BL : 0) |
+               (br ? (int)CORNER_BR : 0);
+    };
+    return {mask(nw, n, w, true), mask(n, ne, true, e), mask(w, true, sw, s), mask(true, e, s, se)};
+}
+
+
+/** The weights of a blob tile, from the quarter tiles of one variant (indexed by corner mask) */
+Gradient blobGradient(int id, const std::vector<Gradient>& quarters, int width, int height) {
+    Gradient g;
+    g.width = width;
+    g.height = height;
+    if (id == BLOB_EMPTY) {
+        g.weights.assign((size_t)width * height, 1.0f);
+        return g;
+    }
+    g.weights.resize((size_t)width * height);
+    const std::array<int, 4> masks = blobQuarters(id);
+    const int hw = width / 2, hh = height / 2;
+    for (int q = 0; q < 4; ++q) {
+        const Gradient& part = quarters[masks[q]];
+        const int ox = (q % 2) * hw, oy = (q / 2) * hh;
+        for (int y = 0; y < hh; ++y)
+            std::copy_n(part.weights.begin() + (size_t)y * hw, hw, g.weights.begin() + (size_t)(oy + y) * width + ox);
+    }
+    return g;
+}
+
+} // namespace
 
 
 TileSet generateTileSet(const TileSetInputs& inputs, const TileSetOptions& options) {
@@ -69,11 +169,31 @@ TileSet generateTileSet(const TileSetInputs& inputs, const TileSetOptions& optio
     set.depth = top.depth;
     for (const MapPair& map : inputs.maps)
         set.mapNames.push_back(map.name);
-    for (int mask = 0; mask < TILE_COUNT; ++mask)
-        set.ids.push_back(mask);
-    set.slot_.assign(TILE_COUNT, -1);
+    if (options.kind == TileKind::Corner) {
+        for (int mask = 0; mask < TILE_COUNT; ++mask)
+            set.ids.push_back(mask);
+    } else {
+        set.ids = blobTiles();
+        set.ids.push_back(BLOB_EMPTY);
+    }
+    set.slot_.assign(options.kind == TileKind::Corner ? TILE_COUNT : BLOB_EMPTY + 1, -1);
     for (size_t i = 0; i < set.ids.size(); ++i)
         set.slot_[set.ids[i]] = (int)i;
+
+    // Blob tiles are assembled from quarter tiles, generated first for every variant
+    std::vector<std::vector<Gradient>> quarters;
+    if (options.kind == TileKind::Blob) {
+        if (top.width % 2 != 0 || top.height % 2 != 0)
+            throw std::invalid_argument("Blob tile sets need an even tile width and height");
+        GradientParams quarter = quarterParams(options.params);
+        validateParams(quarter);
+        quarters.assign(options.variants, std::vector<Gradient>(TILE_COUNT));
+        parallelFor(options.variants * TILE_COUNT, [&](int i) {
+            const int variant = i / TILE_COUNT, mask = i % TILE_COUNT;
+            std::mt19937_64 rng = tileVariantRng(options.seed, mask, variant);
+            quarters[variant][mask] = generateGradient((unsigned)mask, quarter, rng);
+        });
+    }
 
     const int perVariant = (int)set.ids.size();
     const int total = perVariant * options.variants;
@@ -81,9 +201,13 @@ TileSet generateTileSet(const TileSetInputs& inputs, const TileSetOptions& optio
     set.layers_.assign(1 + inputs.maps.size(), std::vector<Image>(total));
     parallelFor(total, [&](int i) {
         const int variant = i / perVariant, id = set.ids[i % perVariant];
-        std::mt19937_64 rng = tileVariantRng(options.seed, id, variant);
         Gradient& weights = set.weights_[i];
-        weights = generateGradient((unsigned)id, options.params, rng);
+        if (options.kind == TileKind::Corner) {
+            std::mt19937_64 rng = tileVariantRng(options.seed, id, variant);
+            weights = generateGradient((unsigned)id, options.params, rng);
+        } else {
+            weights = blobGradient(id, quarters[variant], top.width, top.height);
+        }
         shapeWeights(weights, &topHeight, &bottomHeight, options.weights);
         set.layers_[0][i] = blendTile(top, bottom, weights, options.colorSpace);
         for (size_t m = 0; m < inputs.maps.size(); ++m) {
@@ -131,6 +255,32 @@ const std::vector<LayoutCell> LEGACY_CELLS = {
     {3, 2, 0},                     // bottom texture
 };
 
+/** Tiles in a row of `columns`, starting at cell `first` */
+std::vector<LayoutCell> rowsOf(const std::vector<int>& ids, int columns, int first = 0) {
+    std::vector<LayoutCell> cells;
+    for (size_t i = 0; i < ids.size(); ++i) {
+        int cell = first + (int)i;
+        cells.push_back({cell % columns, cell / columns, ids[i]});
+    }
+    return cells;
+}
+
+
+std::vector<int> blobWithEmpty() {
+    std::vector<int> ids = blobTiles();
+    ids.push_back(BLOB_EMPTY);
+    return ids;
+}
+
+
+/** GameMaker's 16-tile template: slot s has dark (bottom texture) corners s, so tile 15 - s */
+std::vector<int> gameMaker16Tiles() {
+    std::vector<int> ids;
+    for (int slot = 0; slot < TILE_COUNT; ++slot)
+        ids.push_back(15 - slot);
+    return ids;
+}
+
 } // namespace
 
 
@@ -138,6 +288,9 @@ const std::vector<LayoutInfo>& layouts() {
     static const std::vector<LayoutInfo> all = {
         {Layout::Dual, "dual", TileKind::Corner, 4, 4, true, dualCells()},
         {Layout::Legacy, "legacy", TileKind::Corner, 5, 3, false, LEGACY_CELLS},
+        {Layout::Blob, "blob", TileKind::Blob, 8, 6, true, rowsOf(blobWithEmpty(), 8)},
+        {Layout::GameMaker, "gamemaker", TileKind::Blob, 8, 6, false, rowsOf(blobTiles(), 8, 1)},
+        {Layout::GameMaker16, "gamemaker16", TileKind::Corner, 8, 3, false, rowsOf(gameMaker16Tiles(), 8, 1)},
     };
     return all;
 }
@@ -222,6 +375,29 @@ Image renderMap(const TileSet& set, const std::vector<std::string>& grid) {
     };
 
     const int w = set.tileWidth, h = set.tileHeight;
+    if (set.kind == TileKind::Blob) {
+        const long columns = (long)grid[0].size(), rows = (long)grid.size();
+        auto topAt = [&](long column, long row) {
+            return column >= 0 && row >= 0 && column < columns && row < rows && isTop((size_t)column, (size_t)row);
+        };
+        Image map(w * (int)columns, h * (int)rows, set.channels, set.depth);
+        for (long row = 0; row < rows; ++row) {
+            for (long column = 0; column < columns; ++column) {
+                int id = BLOB_EMPTY;
+                if (topAt(column, row)) {
+                    id = (topAt(column, row - 1) ? BLOB_N : 0) | (topAt(column + 1, row - 1) ? BLOB_NE : 0) |
+                         (topAt(column + 1, row) ? BLOB_E : 0) | (topAt(column + 1, row + 1) ? BLOB_SE : 0) |
+                         (topAt(column, row + 1) ? BLOB_S : 0) | (topAt(column - 1, row + 1) ? BLOB_SW : 0) |
+                         (topAt(column - 1, row) ? BLOB_W : 0) | (topAt(column - 1, row - 1) ? BLOB_NW : 0);
+                    id = reduceBlobMask(id);
+                }
+                int variant = (int)(positionHash((size_t)column, (size_t)row) % (uint32_t)set.variants);
+                map.blit(set.image(id, variant), (int)column * w, (int)row * h);
+            }
+        }
+        return map;
+    }
+
     const size_t columns = grid[0].size() - 1, rows = grid.size() - 1;
     Image map(w * (int)columns, h * (int)rows, set.channels, set.depth);
     for (size_t row = 0; row < rows; ++row) {

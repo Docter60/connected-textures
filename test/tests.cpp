@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -314,6 +315,103 @@ void testVariants() {
 }
 
 
+/** Largest step across tile borders and inside tiles of a rendered map, in channel 0 */
+std::pair<int, int> mapSteps(const Image& map, int size) {
+    int interior = 0, border = 0;
+    for (int y = 0; y < map.height; ++y) {
+        for (int x = 1; x < map.width; ++x) {
+            int d = std::abs(map.at(x, y)[0] - map.at(x - 1, y)[0]);
+            (x % size == 0 ? border : interior) = std::max(x % size == 0 ? border : interior, d);
+        }
+    }
+    for (int y = 1; y < map.height; ++y) {
+        for (int x = 0; x < map.width; ++x) {
+            int d = std::abs(map.at(x, y)[0] - map.at(x, y - 1)[0]);
+            (y % size == 0 ? border : interior) = std::max(y % size == 0 ? border : interior, d);
+        }
+    }
+    return {border, interior};
+}
+
+
+void testBlobTiles() {
+    // The template order holds each of the 47 reduced neighbour masks once
+    std::vector<int> tiles = blobTiles();
+    CHECK(tiles.size() == 47);
+    std::vector<int> sorted = tiles, reduced;
+    std::sort(sorted.begin(), sorted.end());
+    for (int m = 0; m < 256; ++m)
+        reduced.push_back(reduceBlobMask(m));
+    std::sort(reduced.begin(), reduced.end());
+    reduced.erase(std::unique(reduced.begin(), reduced.end()), reduced.end());
+    CHECK(sorted == reduced);
+    CHECK(tiles[0] == 255 && tiles[46] == 0 && tiles[16] == reduceBlobMask(255 & ~BLOB_W));
+    CHECK(reduceBlobMask(BLOB_NE | BLOB_N) == BLOB_N);
+
+    const int size = 32;
+    Image white = solidImage(size, size, {255}), black = solidImage(size, size, {0});
+    for (Dither dither : {Dither::None, Dither::Noise}) {
+        TileSetOptions options;
+        options.params = makeParams(size, size);
+        options.kind = TileKind::Blob;
+        options.variants = 2;
+        options.weights.dither = dither;
+        options.colorSpace = ColorSpace::Srgb;
+        TileSet set = generateTileSet(white, black, options);
+        CHECK(set.ids.size() == 48 && set.image(BLOB_EMPTY).pixels == black.pixels);
+        CHECK(set.image(255).pixels == white.pixels);
+
+        // Any arrangement of cells joins seamlessly, including plain bottom cells
+        std::mt19937 rng(11);
+        std::vector<std::string> cells(14, std::string(18, '.'));
+        for (std::string& row : cells)
+            for (char& c : row)
+                c = (rng() % 3) ? 'X' : '.';
+        auto [border, interior] = mapSteps(renderMap(set, cells), size);
+        CHECK_MSG(border <= interior, "blob border step " << border << " > interior step " << interior);
+
+        // An isolated cell is top texture in the middle and bottom texture at its edges
+        const Image& island = set.image(0);
+        CHECK(island.at(size / 2, size / 2)[0] == 255);
+        for (int i = 0; i < size; ++i)
+            CHECK(island.at(i, 0)[0] == 0 && island.at(0, i)[0] == 0 && island.at(size - 1, i)[0] == 0 &&
+                  island.at(i, size - 1)[0] == 0);
+    }
+
+    TileSetOptions odd;
+    odd.params = makeParams(31, 32);
+    odd.kind = TileKind::Blob;
+    CHECK(throws<std::invalid_argument>([&] { generateTileSet(solidImage(31, 32, {0}), solidImage(31, 32, {9}), odd); }));
+}
+
+
+void testGameMakerLayouts() {
+    Image top = noiseImage(16, 16, 4, 1), bottom = noiseImage(16, 16, 4, 2);
+    TileSetOptions options;
+    options.params = makeParams(16, 16);
+    options.kind = TileKind::Blob;
+    TileSet blob = generateTileSet(top, bottom, options);
+
+    // The first cell is GameMaker's empty tile, then the 47 template slots
+    Image sheet = composeSheet(blob, Layout::GameMaker);
+    CHECK(sheet.width == 8 * 16 && sheet.height == 6 * 16);
+    bool emptyFirst = true;
+    for (int y = 0; y < 16; ++y)
+        for (int x = 0; x < 16; ++x)
+            emptyFirst = emptyFirst && sheet.at(x, y)[3] == 0;
+    CHECK(emptyFirst);
+    CHECK(std::memcmp(sheet.at(16, 0), blob.image(255).at(0, 0), 16 * 4) == 0); // slot 0: all filled
+    std::vector<SheetCell> cells = sheetCells(blob, Layout::GameMaker);
+    CHECK(cells.size() == 47 && cells[46].column == 7 && cells[46].row == 5 && cells[46].id == 0);
+    CHECK(throws<std::invalid_argument>([&] { composeSheet(blob, Layout::Dual); }));
+
+    options.kind = TileKind::Corner;
+    TileSet corner = generateTileSet(top, bottom, options);
+    std::vector<SheetCell> cells16 = sheetCells(corner, Layout::GameMaker16);
+    CHECK(cells16.size() == 16 && cells16[0].column == 1 && cells16[0].id == 15 && cells16[15].id == 0);
+}
+
+
 void testBaseTilesAreExactCopies() {
     Image top = noiseImage(24, 24, 3, 10), bottom = noiseImage(24, 24, 3, 11);
     TileSet set = makeSet(top, bottom, makeParams(24, 24), 1);
@@ -485,19 +583,7 @@ void testRenderedMapIsSeamless() {
     Image map = renderMap(tiles, corners);
     CHECK(map.width == 16 * size && map.height == 12 * size);
 
-    int interior = 0, border = 0;
-    for (int y = 0; y < map.height; ++y) {
-        for (int x = 1; x < map.width; ++x) {
-            int d = std::abs(map.at(x, y)[0] - map.at(x - 1, y)[0]);
-            (x % size == 0 ? border : interior) = std::max(x % size == 0 ? border : interior, d);
-        }
-    }
-    for (int y = 1; y < map.height; ++y) {
-        for (int x = 0; x < map.width; ++x) {
-            int d = std::abs(map.at(x, y)[0] - map.at(x, y - 1)[0]);
-            (y % size == 0 ? border : interior) = std::max(y % size == 0 ? border : interior, d);
-        }
-    }
+    auto [border, interior] = mapSteps(map, size);
     CHECK_MSG(border <= interior, "border step " << border << " > interior step " << interior);
 
     CHECK(throws<std::invalid_argument>([&] { renderMap(tiles, {"X.", "X"}); }));
@@ -744,6 +830,8 @@ int main() {
         {"generated sizes", testGeneratedSizes},
         {"base tiles are exact copies", testBaseTilesAreExactCopies},
         {"variants", testVariants},
+        {"blob tiles", testBlobTiles},
+        {"gamemaker layouts", testGameMakerLayouts},
         {"validate params", testValidateParams},
         {"blending", testBlending},
         {"hard edges and dithering", testHardEdgesAndDithering},

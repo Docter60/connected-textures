@@ -25,7 +25,37 @@ enum class TileKind {
      * points that are top texture (CORNER_TL = 1, CORNER_TR = 2, CORNER_BL = 4, CORNER_BR = 8).
      */
     Corner,
+
+    /**
+     * Each tile fills one map cell of top texture ("blob" or 47-tile autotiling); cells of bottom
+     * texture use the plain BLOB_EMPTY tile. A tile's id is the mask of its neighbouring cells
+     * that are top texture (BLOB_N, BLOB_NE, ...), where a diagonal only counts when both cells
+     * beside it are top texture, which leaves 47 tiles. Needs an even tile width and height.
+     */
+    Blob,
 };
+
+
+/** Neighbour bits of a blob tile id, clockwise from north */
+enum BlobBit : int {
+    BLOB_N = 1,
+    BLOB_NE = 2,
+    BLOB_E = 4,
+    BLOB_SE = 8,
+    BLOB_S = 16,
+    BLOB_SW = 32,
+    BLOB_W = 64,
+    BLOB_NW = 128,
+};
+
+/** Id of the plain bottom-texture tile in a blob tile set */
+constexpr int BLOB_EMPTY = 256;
+
+/** Clears the diagonal neighbours that do not count (those without both cells beside them) */
+int reduceBlobMask(int neighbours);
+
+/** The 47 blob tile ids, in the order of GameMaker's 47-tile auto tile template */
+const std::vector<int>& blobTiles();
 
 
 /** A sheet cell that holds no tile */
@@ -108,6 +138,14 @@ private:
 
 
 /**
+ * Gradient settings for the quarter tiles that blob tiles are built from: half the tile size,
+ * with lengths converted so that blend, roughness and scale stay the same in pixels. The seam
+ * crosses quarter tile edges at `seam` of the quarter tile. Validate the result before use.
+ */
+GradientParams quarterParams(const GradientParams& params);
+
+
+/**
  * Generates every tile of a tile set in parallel. The result depends only on the inputs, the
  * options and the seed.
  *
@@ -141,6 +179,24 @@ enum class Layout {
      * bottom texture. The two diagonal tiles are not included.
      */
     Legacy,
+
+    /**
+     * The 47 blob tiles in GameMaker's template order, 8 per row, followed by the plain bottom
+     * texture
+     */
+    Blob,
+
+    /**
+     * A GameMaker tile set for the 47-tile auto tile template: the first cell is left empty, as
+     * GameMaker requires, and the 47 tiles follow in template order
+     */
+    GameMaker,
+
+    /**
+     * A GameMaker tile set for the 16-tile auto tile template: the first cell is left empty and
+     * the 16 corner tiles follow in template order (the painted terrain is the top texture)
+     */
+    GameMaker16,
 };
 
 
@@ -200,10 +256,12 @@ Image composeSheet(const TileSet& set, Layout layout, int layer = 0);
 
 
 /**
- * Renders a map. For a corner tile set, each row is a string of map points where 'X' (or any
- * character other than '.' and ' ') marks top texture, and each tile is drawn between four
- * points, so a grid of C x R points gives (C - 1) x (R - 1) tiles. With several variants, each
- * tile is picked from a random variant.
+ * Renders a map. Each row is a string where 'X' (or any character other than '.' and ' ')
+ * marks top texture. For a corner tile set the characters are map points and each tile is drawn
+ * between four of them, so a grid of C x R points gives (C - 1) x (R - 1) tiles. For a blob tile
+ * set each character is a cell, drawn with the tile that matches its neighbours (cells outside
+ * the grid count as bottom texture). With several variants, each tile is picked from a random
+ * variant.
  *
  * @throws std::invalid_argument if the rows are not all the same length or the grid is too small
  */

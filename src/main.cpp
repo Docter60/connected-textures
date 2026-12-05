@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <iostream>
 #include <random>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -144,6 +145,22 @@ int run(int argc, char* argv[]) {
 
     std::vector<std::string> warnings;
     ct::GradientParams params = ct::resolveSettings(settings, width, height, warnings);
+    const ct::LayoutInfo& layout = ct::layoutInfo(options.layout);
+    if (layout.kind == ct::TileKind::Blob) {
+        if (width % 2 != 0 || height % 2 != 0)
+            throw std::runtime_error(std::string("The ") + layout.name + " layout needs an even tile width and height");
+        // Blob tiles are built from quarter tiles, where the blend must fit around the seam too
+        ct::GradientParams quarter = ct::quarterParams(params);
+        const double requested = quarter.blend;
+        ct::validateParams(quarter);
+        if (quarter.blend < requested) {
+            std::ostringstream message;
+            message.precision(3);
+            message << "blend " << params.blend << " is too wide for blob tiles with seam " << params.seam << "; using "
+                    << quarter.blend / 2.0;
+            warnings.push_back(message.str());
+        }
+    }
     if (settings.dither == ct::Dither::Ordered && (width % 8 != 0 || height % 8 != 0))
         warnings.push_back("ordered dithering only lines up across tiles when the tile size is a multiple of 8");
     for (const std::string& warning : warnings)
@@ -155,7 +172,6 @@ int run(int argc, char* argv[]) {
             throw std::runtime_error("Preview directory " + previewDir.string() + " does not exist");
     }
 
-    const ct::LayoutInfo& layout = ct::layoutInfo(options.layout);
     if (options.variants > 1 && !layout.variants)
         throw ct::UsageError(std::string("The ") + layout.name + " layout cannot hold several variants");
 
