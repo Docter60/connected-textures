@@ -6,6 +6,7 @@
 #pragma once
 
 #include <cstddef>
+#include <array>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -114,8 +115,12 @@ Image loadImage(const fs::path& path, int channels = 0, int depth = 0);
 
 /**
  * Encodes an image as PNG. Large images are compressed on several threads.
+ *
+ * @param palette for an indexed PNG: the colours (RGBA) that the image's samples index; the
+ *                image must then be 8-bit with one channel
  */
-std::vector<unsigned char> encodePng(const Image& image);
+std::vector<unsigned char> encodePng(const Image& image,
+                                     const std::vector<std::array<uint8_t, 4>>* palette = nullptr);
 
 
 /**

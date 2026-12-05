@@ -68,6 +68,8 @@ struct CliOptions {
     fs::path edgeTexture;  ///< texture for the band along the seams
     fs::path cliffTexture; ///< texture for cliff walls
     std::map<int, uint64_t> tileSeeds; ///< --tile-seed: seeds of single tiles by id
+    fs::path palette;   ///< palette to snap the colours to
+    int colors = 0;     ///< colours of a palette made from the sheet; 0 = none
     fs::path topHeight;
     fs::path bottomHeight;
     std::vector<fs::path> heights; ///< height maps given with --heights, one per terrain

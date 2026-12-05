@@ -22,6 +22,7 @@
 
 #include "Cli.h"
 #include "Export.h"
+#include "Palette.h"
 #include "Scripts.h"
 #include "Image.h"
 #include "Settings.h"
@@ -1522,6 +1523,71 @@ void testTileSeeds() {
 }
 
 
+void testPalettes() {
+    // Palette files of every kind
+    const fs::path gpl = tempFile("p.gpl"), hex = tempFile("p.hex"), paintNet = tempFile("p.txt"), image = tempFile("p.png");
+    {
+        std::ofstream(gpl) << "GIMP Palette\nName: test\nColumns: 2\n# comment\n  0   0   0\tblack\n255 128 0 orange\n";
+        std::ofstream(hex) << "000000\n#ff8000\n\n";
+        std::ofstream(paintNet) << "; paint.net palette\nFF000000\n80FF8000\n";
+    }
+    Image swatches(3, 1, 4);
+    const unsigned char colors[3][4] = {{0, 0, 0, 255}, {255, 128, 0, 255}, {0, 0, 0, 255}};
+    for (int x = 0; x < 3; ++x)
+        std::copy(colors[x], colors[x] + 4, swatches.at(x, 0));
+    savePng(swatches, image);
+    const std::array<uint8_t, 4> black{0, 0, 0, 255}, orange{255, 128, 0, 255};
+    CHECK(loadPalette(gpl).colors == (std::vector<std::array<uint8_t, 4>>{black, orange}));
+    CHECK(loadPalette(hex).colors == (std::vector<std::array<uint8_t, 4>>{black, orange}));
+    CHECK(loadPalette(paintNet).colors == (std::vector<std::array<uint8_t, 4>>{black, {255, 128, 0, 128}}));
+    CHECK(loadPalette(image).colors == (std::vector<std::array<uint8_t, 4>>{black, orange}));
+    {
+        std::ofstream(hex) << "00000\n";
+    }
+    CHECK(throws<std::runtime_error>([&] { loadPalette(hex); }));
+    for (const fs::path& path : {gpl, hex, paintNet, image})
+        fs::remove(path);
+
+    // Nearest colours, and transparency
+    Image picture(4, 1, 4);
+    const unsigned char pixels[4][4] = {{10, 5, 0, 255}, {240, 140, 20, 255}, {200, 100, 0, 10}, {250, 120, 10, 200}};
+    for (int x = 0; x < 4; ++x)
+        std::copy(pixels[x], pixels[x] + 4, picture.at(x, 0));
+    Palette palette{{black, orange}};
+    Image indices = paletteIndices(picture, palette);
+    CHECK(palette.colors.size() == 3 && palette.colors[2][3] == 0);
+    CHECK(indices.at(0, 0)[0] == 0 && indices.at(1, 0)[0] == 1 && indices.at(2, 0)[0] == 2 && indices.at(3, 0)[0] == 1);
+    Palette full;
+    full.colors.assign(256, orange);
+    CHECK(throws<std::invalid_argument>([&] { paletteIndices(picture, full); }));
+
+    // Indexed PNGs decode to the palette's colours
+    const fs::path indexed = tempFile("indexed.png");
+    saveIndexedPng(indices, palette, indexed);
+    Image decoded = loadImage(indexed, 4, 8);
+    CHECK(decoded.width == 4 && decoded.channels == 4);
+    for (int x = 0; x < 4; ++x) {
+        const auto& expected = palette.colors[indices.at(x, 0)[0]];
+        CHECK(std::equal(expected.begin(), expected.end(), decoded.at(x, 0)));
+    }
+    CHECK(paletteImage(indices, palette).pixels == decoded.pixels);
+    fs::remove(indexed);
+
+    // Median cut finds the colours of a few-colour image exactly
+    Image blocks(8, 8, 3);
+    for (int y = 0; y < 8; ++y)
+        for (int x = 0; x < 8; ++x) {
+            const unsigned char c[3] = {(unsigned char)(x < 4 ? 200 : 30), (unsigned char)(y < 4 ? 10 : 90), 60};
+            std::copy(c, c + 3, blocks.at(x, y));
+        }
+    Palette made = makePalette({&blocks}, 4);
+    CHECK(made.colors.size() == 4);
+    Image snapped = paletteImage(paletteIndices(blocks, made), made);
+    CHECK(convertImage(snapped, 3, 8).pixels == blocks.pixels);
+    CHECK(throws<std::invalid_argument>([&] { makePalette({&blocks}, 1); }));
+}
+
+
 void testRenderedMapIsSeamless() {
     const int size = 32;
     Image white = solidImage(size, size, {255}), black = solidImage(size, size, {0});
@@ -1908,6 +1974,7 @@ int main() {
         {"guided seams", testGuidedSeams},
         {"patches", testPatches},
         {"tile seeds", testTileSeeds},
+        {"palettes", testPalettes},
         {"image round trip", testImageRoundTrip},
         {"png formats", testPngFormats},
         {"convert image", testConvertImage},

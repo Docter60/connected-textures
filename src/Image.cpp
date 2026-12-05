@@ -178,10 +178,12 @@ void filterRow(const unsigned char* raw, const unsigned char* prior, size_t rowB
 } // namespace
 
 
-std::vector<unsigned char> encodePng(const Image& image) {
+std::vector<unsigned char> encodePng(const Image& image, const std::vector<std::array<uint8_t, 4>>* palette) {
     static const int colorTypes[] = {0, 0, 4, 2, 6}; // by channel count
     if (image.channels < 1 || image.channels > 4 || image.width <= 0 || image.height <= 0)
         throw std::invalid_argument("encodePng: unsupported image");
+    if (palette && (image.channels != 1 || image.depth != 8 || palette->empty() || palette->size() > 256))
+        throw std::invalid_argument("encodePng: an indexed image needs one 8-bit channel and 1 to 256 colours");
 
     const size_t bpp = image.bytesPerPixel();
     const size_t rowBytes = (size_t)image.width * bpp;
@@ -261,11 +263,25 @@ std::vector<unsigned char> encodePng(const Image& image) {
     putBigEndian32(header, (uint32_t)image.width);
     putBigEndian32(header, (uint32_t)image.height);
     header.push_back((unsigned char)image.depth);
-    header.push_back((unsigned char)colorTypes[image.channels]);
+    header.push_back((unsigned char)(palette ? 3 : colorTypes[image.channels]));
     header.push_back(0); // deflate
     header.push_back(0); // adaptive filtering
     header.push_back(0); // not interlaced
     putChunk(png, "IHDR", header.data(), header.size());
+    if (palette) {
+        std::vector<unsigned char> colors, alphas;
+        size_t lastTranslucent = 0;
+        for (size_t i = 0; i < palette->size(); ++i) {
+            const auto& c = (*palette)[i];
+            colors.insert(colors.end(), {c[0], c[1], c[2]});
+            alphas.push_back(c[3]);
+            if (c[3] < 255)
+                lastTranslucent = i + 1;
+        }
+        putChunk(png, "PLTE", colors.data(), colors.size());
+        if (lastTranslucent > 0)
+            putChunk(png, "tRNS", alphas.data(), lastTranslucent);
+    }
     const size_t chunkSize = 1u << 24;
     for (size_t offset = 0; offset < zlib.size(); offset += chunkSize)
         putChunk(png, "IDAT", zlib.data() + offset, std::min(chunkSize, zlib.size() - offset));

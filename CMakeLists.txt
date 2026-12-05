@@ -45,6 +45,7 @@ set(CT_HEADERS
     src/Decorate.h
     src/Export.h
     src/Image.h
+    src/Palette.h
     src/Parallel.h
     src/Scripts.h
     src/Settings.h
@@ -59,6 +60,7 @@ add_library(ct_core STATIC
     src/Scripts.cpp
     src/Decorate.cpp
     src/Image.cpp
+    src/Palette.cpp
     src/Settings.cpp
     src/TileGradient.cpp
     src/TileSet.cpp
@@ -204,6 +206,10 @@ if(BUILD_TESTING)
     add_test(NAME cli_decorations
              COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/decorated.png --cliff 0.1 --edge-width 0.04
                      --edge-color "#ffffff80" --shade-width 0.05 --cliff-texture ${CMAKE_CURRENT_SOURCE_DIR}/test/black128.png)
+    add_test(NAME cli_palette
+             COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/palette.png --colors 16 --split --preview ${CT_TEST_OUT}/palette_preview.png)
+    add_test(NAME cli_rejects_palette_and_colors
+             COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/x.png --colors 16 --palette ${CMAKE_CURRENT_SOURCE_DIR}/test/white128.png)
     add_test(NAME cli_rejects_gdscript_for_blob
              COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/x.png --layout blob --gdscript ${CT_TEST_OUT}/x.gd)
     add_test(NAME cli_terrains
@@ -225,6 +231,6 @@ if(BUILD_TESTING)
     add_test(NAME cli_rejects_bad_setting COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/x.png --seam 1.5)
     set_tests_properties(cli_rejects_missing_image cli_rejects_unknown_option cli_rejects_bad_setting
                      cli_rejects_variants_for_legacy cli_rejects_variants_for_gamemaker
-                     cli_rejects_gdscript_for_blob cli_rejects_terrains_for_legacy cli_rejects_crossings_for_blob
+                     cli_rejects_gdscript_for_blob cli_rejects_palette_and_colors cli_rejects_terrains_for_legacy cli_rejects_crossings_for_blob
                          PROPERTIES WILL_FAIL TRUE)
 endif()

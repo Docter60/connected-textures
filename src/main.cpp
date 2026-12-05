@@ -17,6 +17,7 @@
 
 #include "Cli.h"
 #include "Export.h"
+#include "Palette.h"
 #include "Scripts.h"
 #include "Image.h"
 #include "Settings.h"
@@ -349,6 +350,12 @@ int run(int argc, char* argv[]) {
     if (options.mask && terrainCount > 5)
         throw ct::UsageError("--mask holds up to five terrains");
 
+    if (!options.palette.empty() && options.colors > 0)
+        throw ct::UsageError("Give either --palette or --colors, not both");
+    std::optional<ct::Palette> loadedPalette;
+    if (!options.palette.empty())
+        loadedPalette = ct::loadPalette(options.palette);
+
     ct::Image decorationTextures[2];
     if (!options.edgeTexture.empty())
         decorationTextures[0] = ct::loadImage(options.edgeTexture);
@@ -382,9 +389,26 @@ int run(int argc, char* argv[]) {
         if (options.mask)
             layers.emplace_back(ct::MASK_LAYER, appendToStem(output, "_mask"));
 
+        // Colours snapped to a palette, given or made from this sheet, are written as indexed PNGs
+        const ct::Image colorSheet = ct::composeSheet(set, options.layout, 0, settings.padding);
+        std::optional<ct::Palette> palette = loadedPalette;
+        if (options.colors > 0)
+            palette = ct::makePalette({&colorSheet}, options.colors);
+        auto saveColor = [&](const ct::Image& image, const fs::path& path) {
+            if (!palette) {
+                ct::savePng(image, path);
+                return;
+            }
+            const ct::Image indices = ct::paletteIndices(image, *palette);
+            ct::saveIndexedPng(indices, *palette, path);
+        };
+
         const std::vector<ct::SheetCell> cells = ct::sheetCells(set, options.layout);
         for (const auto& [layer, path] : layers) {
-            ct::savePng(ct::composeSheet(set, options.layout, layer, settings.padding), path);
+            if (layer == 0)
+                saveColor(colorSheet, path);
+            else
+                ct::savePng(ct::composeSheet(set, options.layout, layer, settings.padding), path);
             std::cout << "Wrote " << path.string() << std::endl;
             if (!options.split)
                 continue;
@@ -394,14 +418,18 @@ int run(int argc, char* argv[]) {
                     continue;
                 char suffix[16];
                 std::snprintf(suffix, sizeof suffix, "_%0*d", digits, cell.index);
-                ct::savePng(set.layerImage(cell.id, cell.variant, layer, cell.frame), appendToStem(path, suffix));
+                const ct::Image tile = set.layerImage(cell.id, cell.variant, layer, cell.frame);
+                if (layer == 0)
+                    saveColor(tile, appendToStem(path, suffix));
+                else
+                    ct::savePng(tile, appendToStem(path, suffix));
             }
             std::cout << "Wrote each tile as " << appendToStem(path, "_<n>").string() << std::endl;
         }
         writeExports(options, set, sheet, output, terrainNames(terrainPaths), settings.frameRate, settings.padding);
         if (!options.preview.empty()) {
             fs::path preview = withSuffix(options.preview, sheet, options.count);
-            ct::savePng(ct::renderPreview(set), preview);
+            saveColor(ct::renderPreview(set), preview);
             std::cout << "Wrote preview " << preview.string() << std::endl;
         }
     }

@@ -30,8 +30,8 @@ void printUsage(std::ostream& out) {
            "  -s, --settings <path>    settings file (default: ./settings.txt if it exists)\n"
            "      --seed <n>           random seed; the same seed and settings give the same tiles\n"
            "      --tile-seed <id>=<n>,...\n"
-           "                           seeds for single corner tiles (ids as in --json or --split\n"
-           "                           file names): reroll a tile, or keep it while --seed changes\n"
+           "                           seeds for single corner tiles (ids as in --json): reroll a\n"
+           "                           tile, or keep it while --seed changes\n"
            "      --layout <name>      sheet arrangement:\n"
            "                           dual: all 16 corner tiles in a 4x4 grid (default)\n"
            "                           legacy: the original 5x3 sheet (no diagonal tiles)\n"
@@ -48,6 +48,9 @@ void printUsage(std::ostream& out) {
            "      --count <n>          generate n sheets with consecutive seeds, written as\n"
            "                           <output>_1.png, <output>_2.png, ...\n"
            "      --depth <8|16>       bits per sample of the output (default: as the inputs)\n"
+           "      --palette <path>     snap the colours to a palette and write indexed PNGs: a\n"
+           "                           .gpl, .hex or paint.net .txt file, or an image of its colours\n"
+           "      --colors <n>         likewise, with a palette of n colours made from the sheet\n"
            "      --split             also write each tile to its own file, <output>_<mask>.png\n"
            "      --preview <path>     also render a sample map built from the tiles\n"           "      --mask               also write the blend weights as <output>_mask.png\n"
            "                           (16-bit grey: white = top texture)\n"
@@ -270,6 +273,15 @@ CliOptions parseCommandLine(int argc, const char* const argv[]) {
             if (!(in >> count) || !(in >> std::ws).eof() || count < 1)
                 throw UsageError("--" + name + " needs a whole number of at least 1, not \"" + text + "\"");
             (name == "count" ? options.count : options.variants) = count;
+        } else if (name == "colors") {
+            std::string text = value();
+            std::istringstream in(text);
+            int colors;
+            if (!(in >> colors) || !(in >> std::ws).eof() || colors < 2 || colors > 256)
+                throw UsageError("--colors needs a whole number from 2 to 256, not \"" + text + "\"");
+            options.colors = colors;
+        } else if (name == "palette") {
+            options.palette = value();
         } else if (name == "map") {
             options.maps.push_back(parseMapOption(value()));
         } else if (name == "tiled") {
