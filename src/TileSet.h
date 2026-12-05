@@ -17,14 +17,23 @@ namespace ct {
 using TileArray = std::array<Image, TILE_COUNT>;
 
 
+/** Colour space in which textures are mixed */
+enum class ColorSpace {
+    Linear, ///< convert sRGB to linear light first; transitions keep their brightness
+    Srgb,   ///< mix the stored values directly, as the original program did
+};
+
+
 /**
- * Blends the top and bottom textures with a gradient
+ * Blends the top and bottom textures with a gradient. Pixels with weight 0 or 1 are copied
+ * exactly. With an alpha channel, colours are mixed premultiplied so transparent pixels do not
+ * bleed their colour into the result.
  *
  * @param top top texture
- * @param bottom bottom texture, same size as top
+ * @param bottom bottom texture, same size and channel count as top
  * @param gradient weight of the bottom texture per pixel
  */
-Image blendTile(const Image& top, const Image& bottom, const Gradient& gradient);
+Image blendTile(const Image& top, const Image& bottom, const Gradient& gradient, ColorSpace space = ColorSpace::Linear);
 
 
 /**
@@ -32,7 +41,8 @@ Image blendTile(const Image& top, const Image& bottom, const Gradient& gradient)
  *
  * @param params validated gradient settings; width and height must match the textures
  */
-TileArray generateTiles(const Image& top, const Image& bottom, const GradientParams& params, uint64_t seed);
+TileArray generateTiles(const Image& top, const Image& bottom, const GradientParams& params, uint64_t seed,
+                        ColorSpace space = ColorSpace::Linear);
 
 
 /**

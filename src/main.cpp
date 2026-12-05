@@ -3,6 +3,7 @@
  *
  * Entry point of the connected textures program
  */
+#include <algorithm>
 #include <cstdint>
 #include <filesystem>
 #include <iostream>
@@ -70,8 +71,11 @@ int run(int argc, char* argv[]) {
     if (!outDir.empty() && !fs::is_directory(outDir))
         throw std::runtime_error("Output directory " + outDir.string() + " does not exist");
 
-    ct::Image top = ct::loadImage(options.top);
-    ct::Image bottom = ct::loadImage(options.bottom);
+    // Load both textures with the larger channel count, so a grey or opaque texture is
+    // converted instead of the other texture losing its colour or alpha
+    int channels = std::max(ct::probeImage(options.top).channels, ct::probeImage(options.bottom).channels);
+    ct::Image top = ct::loadImage(options.top, channels);
+    ct::Image bottom = ct::loadImage(options.bottom, channels);
     if (top.width != bottom.width || top.height != bottom.height) {
         throw std::runtime_error("Top and bottom images must be the same size (" + std::to_string(top.width) + "x" +
                                  std::to_string(top.height) + " vs " + std::to_string(bottom.width) + "x" +
@@ -84,7 +88,7 @@ int run(int argc, char* argv[]) {
         std::cerr << "Warning: " << warning << std::endl;
 
     uint64_t seed = options.seed ? *options.seed : randomSeed();
-    ct::TileArray tiles = ct::generateTiles(top, bottom, params, seed);
+    ct::TileArray tiles = ct::generateTiles(top, bottom, params, seed, settings.colorSpace);
     ct::savePng(ct::composeSheet(tiles, options.layout), options.output);
     std::cout << "Wrote " << options.output.string() << " (seed " << seed << ")" << std::endl;
     return 0;

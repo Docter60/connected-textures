@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "TileGradient.h"
+#include "TileSet.h"
 
 namespace ct {
 
@@ -42,6 +43,7 @@ struct Settings {
     CurveStyle curve = CurveStyle::Walk;
     int waves = 4;
     DiagonalConnect diagonals = DiagonalConnect::Top;
+    ColorSpace colorSpace = ColorSpace::Linear;
 };
 
 

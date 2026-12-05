@@ -16,27 +16,82 @@
 
 namespace ct {
 
-Image blendTile(const Image& top, const Image& bottom, const Gradient& gradient) {
-    const int channels = std::min(top.channels, bottom.channels);
+namespace {
+
+struct SrgbTable {
+    float toLinear[256];
+    SrgbTable() {
+        for (int i = 0; i < 256; ++i) {
+            double v = i / 255.0;
+            toLinear[i] = (float)(v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4));
+        }
+    }
+};
+
+const SrgbTable& srgbTable() {
+    static const SrgbTable table;
+    return table;
+}
+
+float linearToSrgb(float v) {
+    v = std::clamp(v, 0.0f, 1.0f);
+    return v <= 0.0031308f ? v * 12.92f : 1.055f * std::pow(v, 1.0f / 2.4f) - 0.055f;
+}
+
+unsigned char toByte(float v) {
+    return (unsigned char)std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f);
+}
+
+} // namespace
+
+
+Image blendTile(const Image& top, const Image& bottom, const Gradient& gradient, ColorSpace space) {
+    if (top.width != bottom.width || top.height != bottom.height || top.channels != bottom.channels)
+        throw std::invalid_argument("blendTile: textures must have the same size and channel count");
+
+    const int channels = top.channels;
+    const bool hasAlpha = channels == 2 || channels == 4;
+    const int colorChannels = hasAlpha ? channels - 1 : channels;
+    const bool linear = space == ColorSpace::Linear;
+    const SrgbTable& table = srgbTable();
+    auto decode = [&](unsigned char v) { return linear ? table.toLinear[v] : v / 255.0f; };
+    auto encode = [&](float v) { return toByte(linear ? linearToSrgb(v) : v); };
+
     Image out(top.width, top.height, channels);
     for (int y = 0; y < out.height; ++y) {
         for (int x = 0; x < out.width; ++x) {
             const unsigned char* t = top.at(x, y);
             const unsigned char* b = bottom.at(x, y);
             unsigned char* o = out.at(x, y);
-            float r = gradient.at(x, y);
-            for (int c = 0; c < channels; ++c) {
-                o[c] = (unsigned char)std::lround((1.0f - r) * t[c] + r * b[c]);
+            const float r = gradient.at(x, y);
+            if (r <= 0.0f || r >= 1.0f) {
+                const unsigned char* src = r <= 0.0f ? t : b;
+                std::copy(src, src + channels, o);
+                continue;
             }
+
+            float ta = hasAlpha ? t[channels - 1] / 255.0f : 1.0f;
+            float ba = hasAlpha ? b[channels - 1] / 255.0f : 1.0f;
+            float alpha = (1.0f - r) * ta + r * ba;
+            for (int c = 0; c < colorChannels; ++c) {
+                float tc = decode(t[c]), bc = decode(b[c]);
+                float mixed = alpha > 0.0f ? ((1.0f - r) * ta * tc + r * ba * bc) / alpha : (1.0f - r) * tc + r * bc;
+                o[c] = encode(mixed);
+            }
+            if (hasAlpha)
+                o[channels - 1] = toByte(alpha);
         }
     }
     return out;
 }
 
 
-TileArray generateTiles(const Image& top, const Image& bottom, const GradientParams& params, uint64_t seed) {
+TileArray generateTiles(const Image& top, const Image& bottom, const GradientParams& params, uint64_t seed,
+                        ColorSpace space) {
     if (top.width != bottom.width || top.height != bottom.height)
         throw std::invalid_argument("Top and bottom images do not share the same dimensions");
+    if (top.channels != bottom.channels)
+        throw std::invalid_argument("Top and bottom images must have the same channel count");
     if (params.width != top.width || params.height != top.height)
         throw std::invalid_argument("Gradient size does not match the images");
 
@@ -49,7 +104,7 @@ TileArray generateTiles(const Image& top, const Image& bottom, const GradientPar
         for (int mask = next++; mask < TILE_COUNT; mask = next++) {
             try {
                 std::mt19937_64 rng = tileRng(seed, (unsigned)mask);
-                tiles[mask] = blendTile(top, bottom, generateGradient((unsigned)mask, params, rng));
+                tiles[mask] = blendTile(top, bottom, generateGradient((unsigned)mask, params, rng), space);
             } catch (...) {
                 std::lock_guard<std::mutex> lock(failureMutex);
                 if (!failure)

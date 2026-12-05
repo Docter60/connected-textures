@@ -40,7 +40,9 @@ void printUsage(std::ostream& out) {
            "      --waves <n>          number of waves for --curve wave (default 4)\n"
            "      --samples <n>        seam samples across a tile; 0 = one per pixel (default 0)\n"
            "      --diagonals <top|bottom>\n"
-           "                           texture that stays connected in diagonal tiles (default top)\n";
+           "                           texture that stays connected in diagonal tiles (default top)\n"
+           "      --colorspace <linear|srgb>\n"
+           "                           colour space for mixing the textures (default linear)\n";
 }
 
 

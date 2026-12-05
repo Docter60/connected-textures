@@ -69,7 +69,7 @@ std::string formatLength(const Length& length) {
 
 
 bool isSettingKey(const std::string& key) {
-    static const char* keys[] = {"seam", "blend", "roughness", "samples", "curve", "waves", "diagonals",
+    static const char* keys[] = {"seam", "blend", "roughness", "samples", "curve", "waves", "diagonals", "colorspace",
                                  "seamHeight", "steepness", "variance", "sampleCount"};
     return std::find(std::begin(keys), std::end(keys), key) != std::end(keys);
 }
@@ -111,6 +111,14 @@ void applySetting(Settings& settings, const std::string& key, const std::string&
             settings.diagonals = DiagonalConnect::Bottom;
         else
             throw std::invalid_argument("diagonals must be \"top\" or \"bottom\", not \"" + value + "\"");
+    } else if (key == "colorspace") {
+        std::string v = lower(value);
+        if (v == "linear")
+            settings.colorSpace = ColorSpace::Linear;
+        else if (v == "srgb")
+            settings.colorSpace = ColorSpace::Srgb;
+        else
+            throw std::invalid_argument("colorspace must be \"linear\" or \"srgb\", not \"" + value + "\"");
     } else {
         throw std::invalid_argument("Unknown setting \"" + key + "\"");
     }
@@ -171,7 +179,10 @@ void writeSettingsFile(const Settings& settings, const fs::path& path) {
            "samples = " << settings.samples << "\n"
            "\n"
            "# Which texture stays connected through the two diagonal tiles: top or bottom\n"
-           "diagonals = " << (settings.diagonals == DiagonalConnect::Top ? "top" : "bottom") << "\n";
+           "diagonals = " << (settings.diagonals == DiagonalConnect::Top ? "top" : "bottom") << "\n"
+           "\n"
+           "# Colour space for mixing: linear (keeps brightness through transitions) or srgb\n"
+           "colorspace = " << (settings.colorSpace == ColorSpace::Linear ? "linear" : "srgb") << "\n";
     if (!out)
         throw std::runtime_error("Could not write settings file " + path.string());
 }
