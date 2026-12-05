@@ -5,30 +5,47 @@
  */
 #include <algorithm>
 #include <cctype>
+#include <cmath>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <random>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
 
 #include "dr_opt.h"
-#include "CTFactory.h"
+#include "Image.h"
+#include "TileGradient.h"
+#include "TileSet.h"
 
 namespace fs = std::filesystem;
+
+
+/**
+ * Settings as stored in the settings file, in pixels
+ */
+struct CTSettings {
+    int sampleCount = 129;
+    float variance = 5.0f;
+    float steepness = 10.0f;
+    float seamHeight = 64.0f;
+};
 
 
 /**
  * Prints program usage information
  */
 static void printUsage(std::ostream& out) {
-    out << "Usage: ct -t <top-image> -b <bottom-image> -o <output-image> [-s <settings-file>]\n"
+    out << "Usage: ct -t <top-image> -b <bottom-image> -o <output-image> [-s <settings-file>] [--seed <n>]\n"
            "\n"
            "  -t <path>   top image (the texture inside the connected area)\n"
            "  -b <path>   bottom image (the texture outside the connected area)\n"
            "  -o <path>   output PNG to write the tile sheet to\n"
-           "  -s <path>   settings file (default: ./settings.txt, created if missing)\n";
+           "  -s <path>   settings file (default: ./settings.txt, created if missing)\n"
+           "  --seed <n>  random seed; the same seed and settings give the same tiles\n";
 }
 
 
@@ -168,9 +185,40 @@ static int run(int argc, char* args[]) {
     parseSettingsFile(settingsPath, settings);
     CTSettings cts = loadSettings(settings);
 
-    // Start the connected textures factory
-    CTFactory ctf(topImagePath, bottomImagePath, cts);
-    ctf.generate(outImagePath);
+    uint64_t seed;
+    if (dr::hasopt("-seed") || dr::hasopt("seed")) {
+        std::string value = dr::getopt(dr::hasopt("-seed") ? "-seed" : "seed");
+        seed = parseNumber<uint64_t>("seed", value);
+    } else {
+        std::random_device device;
+        seed = ((uint64_t)device() << 32) ^ device();
+    }
+
+    ct::Image top = ct::loadImage(topImagePath);
+    ct::Image bottom = ct::loadImage(bottomImagePath);
+    if (top.width != bottom.width || top.height != bottom.height)
+        throw std::runtime_error("Top and bottom images do not share the same dimensions");
+
+    // Pixel settings become fractions of the tile size
+    double tileSize = std::min(top.width, top.height);
+    if (cts.seamHeight <= 0.0f || cts.seamHeight >= tileSize) {
+        throw std::runtime_error("seamHeight (" + std::to_string(cts.seamHeight) +
+                                 ") must be between 0 and the tile size (" + std::to_string((int)tileSize) + ")");
+    }
+    ct::GradientParams params;
+    params.width = top.width;
+    params.height = top.height;
+    params.seam = cts.seamHeight / tileSize;
+    params.blend = cts.steepness / tileSize;
+    params.samples = cts.sampleCount;
+    // The original walk moved 0.5 * variance pixels per sample
+    params.roughness = 0.5 * cts.variance * std::sqrt((cts.sampleCount - 1) / 6.0) / tileSize;
+    for (const std::string& warning : ct::validateParams(params))
+        std::cerr << "Warning: " << warning << std::endl;
+
+    ct::TileArray tiles = ct::generateTiles(top, bottom, params, seed);
+    ct::savePng(ct::composeSheet(tiles, ct::Layout::Legacy), outImagePath);
+    std::cout << "Wrote " << outImagePath.string() << " (seed " << seed << ")" << std::endl;
     return 0;
 }
 

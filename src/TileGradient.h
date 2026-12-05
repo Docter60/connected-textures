@@ -1,0 +1,101 @@
+/**
+ * @file TileGradient.h
+ *
+ * Generates the blend gradient for one connected tile.
+ *
+ * A tile is described by which of its four corners belong to the top texture (a "corner mask").
+ * Wherever a tile edge runs between a top corner and a bottom corner, the seam crosses that edge
+ * at distance `seam` from the top corner. Every tile that shares the edge uses the same crossing,
+ * and the seam's random wobble fades to zero near tile edges, so any two tiles whose shared
+ * corners agree line up exactly.
+ */
+#pragma once
+
+#include <cstdint>
+#include <random>
+#include <string>
+#include <vector>
+
+namespace ct {
+
+/**
+ * Corner bits of a tile mask. A set bit means that corner is the top texture.
+ */
+enum CornerBit : unsigned {
+    CORNER_TL = 1,
+    CORNER_TR = 2,
+    CORNER_BL = 4,
+    CORNER_BR = 8,
+};
+
+/** Number of distinct corner masks, and so of tiles in a complete set */
+constexpr int TILE_COUNT = 16;
+
+/** How the random seam is shaped */
+enum class CurveStyle {
+    Walk, ///< random walk: jagged, like the original program
+    Wave, ///< a few summed sine waves: smooth and rolling
+};
+
+/** For the two diagonal tiles, which texture stays connected across the tile */
+enum class DiagonalConnect {
+    Top,
+    Bottom,
+};
+
+
+/**
+ * Gradient settings. Lengths are fractions of the tile size, so one set of settings works for
+ * any tile size; for non-square tiles they scale with each axis.
+ */
+struct GradientParams {
+    int width = 0;            ///< tile width in pixels
+    int height = 0;           ///< tile height in pixels
+    double seam = 0.5;        ///< where seams cross tile edges, measured from the top-texture corner
+    double blend = 0.08;      ///< distance from the seam at which blending reaches the pure texture
+    double roughness = 0.09;  ///< typical deviation of the seam from a smooth line or arc
+    int samples = 0;          ///< seam samples across one tile length; 0 picks one per pixel
+    CurveStyle style = CurveStyle::Walk;
+    int waves = 4;            ///< number of sine waves summed for CurveStyle::Wave
+    DiagonalConnect diagonals = DiagonalConnect::Top;
+};
+
+
+/**
+ * Checks params and adjusts values that would break seamless tiling
+ *
+ * @return warnings describing any adjustments
+ * @throws std::invalid_argument if params cannot produce a valid tile set
+ */
+std::vector<std::string> validateParams(GradientParams& params);
+
+
+/**
+ * Per-pixel weight of the bottom texture for one tile: 0 = pure top, 1 = pure bottom
+ */
+struct Gradient {
+    int width = 0;
+    int height = 0;
+    std::vector<float> weights;
+
+    float at(int x, int y) const { return weights[(size_t)y * width + x]; }
+};
+
+
+/**
+ * Generates the gradient for the tile with the given corner mask
+ *
+ * @param mask combination of CornerBit values
+ * @param params validated gradient settings
+ * @param rng random source for the seam shape
+ */
+Gradient generateGradient(unsigned mask, const GradientParams& params, std::mt19937_64& rng);
+
+
+/**
+ * Creates the random generator for one tile so results only depend on the seed, not on thread
+ * scheduling or platform
+ */
+std::mt19937_64 tileRng(uint64_t seed, unsigned mask);
+
+} // namespace ct
