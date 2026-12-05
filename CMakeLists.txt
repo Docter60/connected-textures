@@ -78,11 +78,6 @@ target_compile_definitions(ct_core PRIVATE CT_VERSION="${PROJECT_VERSION}")
 target_link_libraries(ct_core PUBLIC Threads::Threads PRIVATE stb miniz)
 add_library(connected_textures::core ALIAS ct_core)
 
-add_executable(ct src/main.cpp)
-target_link_libraries(ct PRIVATE ct_core)
-
-set(CT_WARNING_TARGETS ct_core ct)
-
 # The web version (WebAssembly), built with Emscripten:
 #   emcmake cmake -B build-web && cmake --build build-web
 # then serve build-web/web (for example python3 -m http.server -d build-web/web) and open it
@@ -101,6 +96,11 @@ if(EMSCRIPTEN)
     configure_file(web/app.js ${CMAKE_CURRENT_BINARY_DIR}/web/app.js COPYONLY)
     return()
 endif()
+
+add_executable(ct src/main.cpp)
+target_link_libraries(ct PRIVATE ct_core)
+
+set(CT_WARNING_TARGETS ct_core ct)
 
 # The C API, as a shared library for other languages and engines
 if(CT_BUILD_SHARED)
