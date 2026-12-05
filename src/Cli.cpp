@@ -49,6 +49,15 @@ void printUsage(std::ostream& out) {
            "                           \"normal\", otherwise data); may be repeated\n"
            "      --top-height <path>, --bottom-height <path>\n"
            "                           height maps for height blending (default: brightness)\n"
+           "\n"
+           "Files for engines and editors (written next to the sheet, referring to it):\n"
+           "      --tiled <path.tsx>   Tiled tile set with terrains for automatic painting\n"
+           "      --godot <path.tres>  Godot 4 TileSet with a terrain set\n"
+           "      --gamemaker <path.txt>\n"
+           "                           GameMaker auto tile setup (gamemaker and gamemaker16 layouts)\n"
+           "      --gml <path.gml>     GameMaker 1 script that places tiles from a ds_grid\n"
+           "                           (blob and gamemaker layouts)\n"
+           "\n"
            "      --write-settings <path>\n"
            "                           save the effective settings to a file\n"
            "  -h, --help               show this help\n"
@@ -193,6 +202,14 @@ CliOptions parseCommandLine(int argc, const char* const argv[]) {
             (name == "count" ? options.count : options.variants) = count;
         } else if (name == "map") {
             options.maps.push_back(parseMapOption(value()));
+        } else if (name == "tiled") {
+            options.tiled = value();
+        } else if (name == "godot") {
+            options.godot = value();
+        } else if (name == "gamemaker") {
+            options.gameMaker = value();
+        } else if (name == "gml") {
+            options.gml = value();
         } else if (name == "top-height") {
             options.topHeight = value();
         } else if (name == "bottom-height") {

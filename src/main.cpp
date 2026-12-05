@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <random>
 #include <sstream>
@@ -15,6 +16,7 @@
 #include <vector>
 
 #include "Cli.h"
+#include "Export.h"
 #include "Image.h"
 #include "Settings.h"
 #include "TileGradient.h"
@@ -73,6 +75,54 @@ void loadPair(const fs::path& topPath, const fs::path& bottomPath, int depthOver
 uint64_t randomSeed() {
     std::random_device device;
     return ((uint64_t)device() << 32) ^ device();
+}
+
+
+void writeText(const fs::path& path, const std::string& text) {
+    std::ofstream out(path, std::ios::binary);
+    out << text;
+    if (!out)
+        throw std::runtime_error("Could not write " + path.string());
+    std::cout << "Wrote " << path.string() << std::endl;
+}
+
+
+/** Writes the engine and editor files that were asked for, for one sheet */
+void writeExports(const ct::CliOptions& options, const ct::TileSet& set, int sheet, const fs::path& output) {
+    ct::ExportInfo info;
+    info.name = output.stem().string();
+    info.topName = options.top.stem().string();
+    info.bottomName = options.bottom.stem().string();
+    if (info.topName == info.bottomName) {
+        info.topName += " (top)";
+        info.bottomName += " (bottom)";
+    }
+    const ct::ImageInfo image = ct::probeImage(output);
+    info.imageWidth = image.width;
+    info.imageHeight = image.height;
+
+    auto target = [&](const fs::path& path) {
+        fs::path file = withSuffix(path, sheet, options.count);
+        info.image = ct::relativeImagePath(file, output);
+        return file;
+    };
+    if (!options.tiled.empty()) {
+        fs::path file = target(options.tiled);
+        writeText(file, ct::tiledTileset(set, options.layout, info));
+    }
+    if (!options.godot.empty()) {
+        fs::path file = target(options.godot);
+        writeText(file, ct::godotTileset(set, options.layout, info));
+    }
+    if (!options.gameMaker.empty()) {
+        fs::path file = target(options.gameMaker);
+        info.image = output.filename().string();
+        writeText(file, ct::gameMakerAutoTile(set, options.layout, info));
+    }
+    if (!options.gml.empty()) {
+        fs::path file = target(options.gml);
+        writeText(file, ct::gml1Script(set, options.layout, file.stem().string()));
+    }
 }
 
 
@@ -180,6 +230,12 @@ int run(int argc, char* argv[]) {
 
     if (options.variants > 1 && !layout.variants)
         throw ct::UsageError(std::string("The ") + layout.name + " layout cannot hold several variants");
+    if (!options.gameMaker.empty() && options.layout != ct::Layout::GameMaker && options.layout != ct::Layout::GameMaker16)
+        throw ct::UsageError("--gamemaker needs --layout gamemaker or gamemaker16");
+    if (!options.gml.empty() && options.layout != ct::Layout::Blob && options.layout != ct::Layout::GameMaker)
+        throw ct::UsageError("--gml needs --layout blob or gamemaker");
+    if (!options.gml.empty() && options.variants > 1)
+        throw ct::UsageError("--gml uses a single variant");
 
     const uint64_t firstSeed = options.seed ? *options.seed : randomSeed();
     for (int sheet = 1; sheet <= options.count; ++sheet) {
@@ -218,6 +274,7 @@ int run(int argc, char* argv[]) {
             }
             std::cout << "Wrote each tile as " << appendToStem(path, "_<n>").string() << std::endl;
         }
+        writeExports(options, set, sheet, output);
         if (!options.preview.empty()) {
             fs::path preview = withSuffix(options.preview, sheet, options.count);
             ct::savePng(ct::renderPreview(set), preview);

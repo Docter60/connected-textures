@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "Cli.h"
+#include "Export.h"
 #include "Image.h"
 #include "Settings.h"
 #include "TileGradient.h"
@@ -443,6 +444,94 @@ void testRpgMakerLayouts() {
     for (const SheetCell& c : cells)
         centreIsFill = centreIsFill || (c.column == 1 && c.row == 2 && c.id == 255);
     CHECK(centreIsFill);
+}
+
+
+size_t countOf(const std::string& text, const std::string& part) {
+    size_t count = 0;
+    for (size_t at = text.find(part); at != std::string::npos; at = text.find(part, at + 1))
+        ++count;
+    return count;
+}
+
+
+void testExports() {
+    Image top = noiseImage(16, 16, 3, 1), bottom = noiseImage(16, 16, 3, 2);
+    TileSetOptions options;
+    options.params = makeParams(16, 16);
+    options.variants = 2;
+    TileSet corner = generateTileSet(top, bottom, options);
+    ExportInfo info;
+    info.name = "grass";
+    info.topName = "grass";
+    info.bottomName = "dirt & stones";
+    info.image = "../sheets/grass.png";
+    info.imageWidth = 128;
+    info.imageHeight = 64;
+
+    std::string tsx = tiledTileset(corner, Layout::Dual, info);
+    CHECK(countOf(tsx, "<wangtile ") == 32);
+    CHECK(tsx.find("type=\"corner\"") != std::string::npos);
+    CHECK(tsx.find("columns=\"8\"") != std::string::npos && tsx.find("tilecount=\"32\"") != std::string::npos);
+    CHECK(tsx.find("<wangtile tileid=\"1\" wangid=\"0,2,0,2,0,2,0,1\"/>") != std::string::npos); // mask 1: top-left
+    CHECK(tsx.find("<wangtile tileid=\"4\" wangid=\"0,2,0,2,0,2,0,2\"/>") != std::string::npos); // variant 2, mask 0
+    CHECK(tsx.find("dirt &amp; stones") != std::string::npos);
+    CHECK(tsx.find("source=\"../sheets/grass.png\"") != std::string::npos);
+
+    std::string tres = godotTileset(corner, Layout::Dual, info);
+    CHECK(tres.find("terrain_set_0/mode = 1") != std::string::npos);
+    CHECK(tres.find("path=\"../sheets/grass.png\"") != std::string::npos);
+    CHECK(countOf(tres, "/terrain_set = 0") == 32);
+    CHECK(tres.find("3:3/0/terrain = 0") != std::string::npos);                        // mask 15
+    CHECK(tres.find("1:0/0/terrains_peering_bit/top_left_corner = 0") != std::string::npos);  // mask 1
+    CHECK(tres.find("1:0/0/terrains_peering_bit/top_right_corner = 1") != std::string::npos);
+    CHECK(throws<std::invalid_argument>([&] { gameMakerAutoTile(corner, Layout::Dual, info); }));
+    CHECK(throws<std::invalid_argument>([&] { gml1Script(corner, Layout::Dual, "s"); }));
+
+    options.variants = 1;
+    options.kind = TileKind::Blob;
+    TileSet blob = generateTileSet(top, bottom, options);
+    std::string blobTsx = tiledTileset(blob, Layout::Blob, info);
+    CHECK(blobTsx.find("type=\"mixed\"") != std::string::npos);
+    CHECK(countOf(blobTsx, "<wangtile ") == 46); // all but the isolated tile
+    CHECK(blobTsx.find("<wangtile tileid=\"0\" wangid=\"1,1,1,1,1,1,1,1\"/>") != std::string::npos);
+    std::string blobTres = godotTileset(blob, Layout::GameMaker, info);
+    CHECK(blobTres.find("terrain_set_0/mode = 0") != std::string::npos);
+    CHECK(countOf(blobTres, "/terrain_set = 0") == 47);
+    CHECK(blobTres.find("0:0/0") == std::string::npos); // GameMaker's empty tile
+
+    std::string gm = gameMakerAutoTile(blob, Layout::GameMaker, info);
+    std::string list = "\"tiles\":[";
+    for (int i = 1; i <= 47; ++i)
+        list += std::to_string(i) + ",";
+    CHECK(gm.find(list + "]") != std::string::npos);
+    TileSet corner1 = generateTileSet(top, bottom, [&] { TileSetOptions o = options; o.kind = TileKind::Corner; return o; }());
+    CHECK(gameMakerAutoTile(corner1, Layout::GameMaker16, info).find("\"tiles\":[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,]") !=
+          std::string::npos);
+
+    // The script's lookup string sends every neighbour mask to the cell of the matching tile
+    for (Layout layout : {Layout::Blob, Layout::GameMaker}) {
+        std::string gml = gml1Script(blob, layout, "place_terrain");
+        CHECK(gml.find("/// place_terrain(background, grid, x, y, depth)") != std::string::npos);
+        size_t start = gml.find("lookup = \"") + 10;
+        std::string lookup = gml.substr(start, gml.find('"', start) - start);
+        CHECK(lookup.size() == 256);
+        std::vector<SheetCell> cells = sheetCells(blob, layout);
+        bool allMatch = lookup.size() == 256;
+        for (int n = 0; n < 256 && allMatch; ++n) {
+            int cell = lookup[n] - 40;
+            int id = NO_TILE;
+            for (const SheetCell& c : cells)
+                if (c.row * 8 + c.column == cell)
+                    id = c.id;
+            allMatch = id == reduceBlobMask(n);
+        }
+        CHECK(allMatch);
+        CHECK((gml.find("cell = 47;") != std::string::npos) == (layout == Layout::Blob)); // plain bottom cell
+    }
+
+    CHECK(relativeImagePath("out/maps/terrain.tsx", "out/sheets/terrain.png") == "../sheets/terrain.png");
+    CHECK(relativeImagePath("terrain.tres", "terrain.png") == "terrain.png");
 }
 
 
@@ -894,6 +983,7 @@ int main() {
         {"blob tiles", testBlobTiles},
         {"gamemaker layouts", testGameMakerLayouts},
         {"rpg maker layouts", testRpgMakerLayouts},
+        {"exports", testExports},
         {"validate params", testValidateParams},
         {"blending", testBlending},
         {"hard edges and dithering", testHardEdgesAndDithering},

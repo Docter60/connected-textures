@@ -55,6 +55,10 @@ struct CliOptions {
     bool split = false;
     bool mask = false;
     std::vector<MapOption> maps;
+    fs::path tiled;     ///< Tiled tile set to write
+    fs::path godot;     ///< Godot TileSet resource to write
+    fs::path gameMaker; ///< GameMaker auto tile instructions to write
+    fs::path gml;       ///< GameMaker 1 script to write
     fs::path topHeight;
     fs::path bottomHeight;
     bool help = false;

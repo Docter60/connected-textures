@@ -33,6 +33,7 @@ target_compile_options(miniz PRIVATE $<IF:$<C_COMPILER_ID:MSVC>,/W0,-w>)
 add_library(ct_core STATIC
     src/Blend.cpp
     src/Cli.cpp
+    src/Export.cpp
     src/Image.cpp
     src/Settings.cpp
     src/TileGradient.cpp
@@ -96,11 +97,19 @@ if(BUILD_TESTING)
              COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/x.png --layout gamemaker --variants 2)
     add_test(NAME cli_rpgmaker COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/rpgmaker.png --layout rpgmaker)
     add_test(NAME cli_rpgmaker_xp COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/rpgmaker_xp.png --layout rpgmaker-xp)
+    add_test(NAME cli_exports_dual COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/export_dual.png --variants 2
+                                           --tiled ${CT_TEST_OUT}/export_dual.tsx --godot ${CT_TEST_OUT}/export_dual.tres)
+    add_test(NAME cli_exports_gamemaker
+             COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/export_gm.png --layout gamemaker
+                     --tiled ${CT_TEST_OUT}/export_gm.tsx --godot ${CT_TEST_OUT}/export_gm.tres
+                     --gamemaker ${CT_TEST_OUT}/export_gm.txt --gml ${CT_TEST_OUT}/export_gm.gml)
+    add_test(NAME cli_rejects_gml_for_dual COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/x.png --gml ${CT_TEST_OUT}/x.gml)
     add_test(NAME cli_help COMMAND ct --help)
     add_test(NAME cli_rejects_missing_image COMMAND ct -t missing.png -b missing.png -o ${CT_TEST_OUT}/x.png)
     add_test(NAME cli_rejects_unknown_option COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/x.png --bogus 1)
     add_test(NAME cli_rejects_bad_setting COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/x.png --seam 1.5)
     set_tests_properties(cli_rejects_missing_image cli_rejects_unknown_option cli_rejects_bad_setting
                      cli_rejects_variants_for_legacy cli_rejects_variants_for_gamemaker
+                     cli_rejects_gml_for_dual
                          PROPERTIES WILL_FAIL TRUE)
 endif()
