@@ -1,0 +1,36 @@
+# Python package: the connected_textures module with the library it loads, and the ct program.
+# Build a wheel with "pip wheel ." or "python -m build" (needs a C++17 compiler and CMake).
+[build-system]
+requires = ["scikit-build-core>=0.8"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "connected-textures"
+dynamic = ["version"]
+description = "Seamless connected tile sets (dual grid, blob, paths) from two or more textures"
+readme = "README.md"
+license = {file = "LICENSE"}
+requires-python = ">=3.8"
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: C++",
+    "Topic :: Games/Entertainment",
+    "Topic :: Multimedia :: Graphics",
+]
+
+[project.urls]
+Homepage = "https://github.com/Docter60/connected-textures"
+
+[tool.scikit-build]
+minimum-version = "0.8"
+cmake.build-type = "Release"
+cmake.define = {CT_BUILD_SHARED = "ON", BUILD_TESTING = "OFF"}
+# The module loads the library with ctypes, so one wheel per platform serves every Python 3
+wheel.py-api = "py3"
+# CMake installs the module itself, next to the library (see SKBUILD in CMakeLists.txt)
+wheel.packages = []
+
+[tool.scikit-build.metadata.version]
+provider = "scikit_build_core.metadata.regex"
+input = "CMakeLists.txt"
+regex = 'project\(connected_textures VERSION (?P<value>[0-9.]+)'

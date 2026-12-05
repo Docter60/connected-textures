@@ -1,0 +1,14 @@
+{
+  "name": "connected-textures",
+  "displayName": "Connected Textures",
+  "description": "Makes a seamless connected tile sheet (dual grid, blob, paths, GameMaker, RPG Maker) from two open sprites with the ct program",
+  "version": "1.0.0",
+  "author": { "name": "connected-textures contributors" },
+  "license": "See LICENSE in the connected-textures repository",
+  "categories": ["Scripts"],
+  "contributes": {
+    "scripts": [
+      { "path": "./connected-textures.lua" }
+    ]
+  }
+}

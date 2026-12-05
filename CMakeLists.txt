@@ -68,6 +68,9 @@ add_library(ct_core STATIC
     ${CT_HEADERS}
 )
 set_target_properties(ct_core PROPERTIES EXPORT_NAME core)
+# The bundled libraries install under names of their own, so they cannot clash with other copies
+set_target_properties(stb PROPERTIES OUTPUT_NAME ct_stb EXPORT_NAME stb)
+set_target_properties(miniz PROPERTIES OUTPUT_NAME ct_miniz EXPORT_NAME miniz)
 target_include_directories(ct_core PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/connected_textures>)
@@ -88,7 +91,9 @@ if(CT_BUILD_SHARED)
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
     target_compile_definitions(connected_textures PUBLIC CT_SHARED PRIVATE CT_BUILDING_LIBRARY)
     target_link_libraries(connected_textures PRIVATE ct_core)
-    set_target_properties(connected_textures PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION ${PROJECT_VERSION_MAJOR})
+    if(NOT SKBUILD) # wheels cannot hold the symbolic links of versioned libraries
+        set_target_properties(connected_textures PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION ${PROJECT_VERSION_MAJOR})
+    endif()
     add_library(connected_textures::connected_textures ALIAS connected_textures)
     list(APPEND CT_WARNING_TARGETS connected_textures)
 endif()
@@ -100,6 +105,26 @@ foreach(target ${CT_WARNING_TARGETS})
         target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)
     endif()
 endforeach()
+
+# The Aseprite extension: cmake --build build --target aseprite_extension
+add_custom_target(aseprite_extension
+    COMMAND ${CMAKE_COMMAND} -E tar cf ${CMAKE_CURRENT_BINARY_DIR}/connected-textures.aseprite-extension --format=zip
+            package.json connected-textures.lua
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/packaging/aseprite
+    COMMENT "Packing connected-textures.aseprite-extension"
+    VERBATIM)
+
+# A Python wheel (pyproject.toml, built by scikit-build-core): the module next to the library it
+# loads, and the program as a command
+if(SKBUILD)
+    if(NOT CT_BUILD_SHARED)
+        message(FATAL_ERROR "The Python wheel needs CT_BUILD_SHARED")
+    endif()
+    install(TARGETS connected_textures LIBRARY DESTINATION . RUNTIME DESTINATION .)
+    install(FILES python/connected_textures.py DESTINATION .)
+    install(TARGETS ct RUNTIME DESTINATION ${SKBUILD_SCRIPTS_DIR})
+    return()
+endif()
 
 # Installation: the program, the libraries and headers, a CMake package, and the Python module
 include(CMakePackageConfigHelpers)

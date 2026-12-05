@@ -1,0 +1,7 @@
+connected-textures provides CMake targets:
+
+    find_package(connected_textures CONFIG REQUIRED)
+    target_link_libraries(main PRIVATE connected_textures::core)
+
+With the shared-c-api feature, the C API is connected_textures::connected_textures. The ct program
+is in the tools/connected-textures folder.

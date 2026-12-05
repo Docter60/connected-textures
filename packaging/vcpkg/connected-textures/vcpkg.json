@@ -1,0 +1,16 @@
+{
+  "name": "connected-textures",
+  "version": "1.0.0",
+  "description": "Seamless connected tile sets (dual grid, blob, paths) from two or more textures, as a C++ library, a C API and the ct program",
+  "homepage": "https://github.com/Docter60/connected-textures",
+  "license": "MIT",
+  "dependencies": [
+    { "name": "vcpkg-cmake", "host": true },
+    { "name": "vcpkg-cmake-config", "host": true }
+  ],
+  "features": {
+    "shared-c-api": {
+      "description": "Also build the shared library with the C API (connected_textures::connected_textures)"
+    }
+  }
+}
