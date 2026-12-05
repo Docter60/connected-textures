@@ -221,6 +221,124 @@ void testTilesAreSeamless() {
 }
 
 
+/**
+ * Tiles with seams that cross each edge at one of several points: every pair of tiles that
+ * agree on their shared corners and crossing must join smoothly
+ */
+void testCrossingsAreSeamless() {
+    struct Case {
+        const char* name;
+        std::function<void(GradientParams&)> adjust;
+    };
+    const Case cases[] = {
+        {"crossings", [](GradientParams&) {}},
+        {"crossings, rough wave", [](GradientParams& p) { p.style = CurveStyle::Wave; p.roughness = 0.3; }},
+        {"crossings, cliff", [](GradientParams& p) { p.cliff = 0.1; p.blend = 0.05; p.signedDistance = true; }},
+        {"crossings, animated", [](GradientParams& p) { p.phase = 0.3; }},
+        {"crossings, decorations", [](GradientParams& p) { p.blend = 0.0; p.reach = 0.06; p.signedDistance = true; }},
+    };
+    const double choices[] = {0.4, 0.5, 0.6};
+    for (const Case& c : cases) {
+        GradientParams params;
+        params.width = params.height = 40;
+        params.spread = 0.1;
+        c.adjust(params);
+        validateParams(params);
+
+        // Every tile: a mask and a choice for each edge (choices on uncrossed edges are ignored,
+        // but generating them all keeps the bookkeeping simple)
+        struct Tile {
+            TileSpec spec;
+            int choice[4];
+            Gradient g;
+        };
+        std::vector<Tile> tiles;
+        for (unsigned mask = 0; mask < TILE_COUNT; ++mask) {
+            for (int code = 0; code < 81; ++code) {
+                Tile t;
+                t.spec.mask = mask;
+                for (int e = 0, rest = code; e < 4; ++e, rest /= 3) {
+                    t.choice[e] = rest % 3;
+                    t.spec.crossings[e] = choices[t.choice[e]];
+                }
+                std::mt19937_64 rng = tileRng(code * 16 + mask, mask);
+                t.g = generateGradient(t.spec, params, rng);
+                tiles.push_back(std::move(t));
+            }
+        }
+        float step = 0.0f, jump = 0.0f, distanceJump = 0.0f;
+        for (const Tile& t : tiles) {
+            step = std::max(step, largestInteriorStep({t.g}));
+            CHECK_MSG(t.g.distance.size() == (params.signedDistance ? t.g.weights.size() : 0u), c.name);
+        }
+        for (const Tile& a : tiles) {
+            for (const Tile& b : tiles) {
+                const Gradient &ga = a.g, &gb = b.g;
+                if (a.choice[EDGE_RIGHT] == b.choice[EDGE_LEFT] && bit(a.spec.mask, CORNER_TR) == bit(b.spec.mask, CORNER_TL) &&
+                    bit(a.spec.mask, CORNER_BR) == bit(b.spec.mask, CORNER_BL)) {
+                    for (int y = 0; y < ga.height; ++y) {
+                        jump = std::max(jump, std::abs(ga.at(ga.width - 1, y) - gb.at(0, y)));
+                        if (params.signedDistance)
+                            distanceJump = std::max(distanceJump, std::abs(ga.distance[(size_t)y * ga.width + ga.width - 1] -
+                                                                           gb.distance[(size_t)y * gb.width]));
+                    }
+                }
+                if (a.choice[EDGE_BOTTOM] == b.choice[EDGE_TOP] && bit(a.spec.mask, CORNER_BL) == bit(b.spec.mask, CORNER_TL) &&
+                    bit(a.spec.mask, CORNER_BR) == bit(b.spec.mask, CORNER_TR)) {
+                    for (int x = 0; x < ga.width; ++x) {
+                        jump = std::max(jump, std::abs(ga.at(x, ga.height - 1) - gb.at(x, 0)));
+                        if (params.signedDistance)
+                            distanceJump = std::max(distanceJump, std::abs(ga.distance[(size_t)(ga.height - 1) * ga.width + x] -
+                                                                           gb.distance[x]));
+                    }
+                }
+            }
+        }
+        CHECK_MSG(jump <= step, c.name << ": border jump " << jump << " > interior step " << step);
+
+        // Tiles that share an edge's corners and crossing have (nearly) the same pixels along it
+        float spread = 0.0f;
+        for (int edge = 0; edge < 4; ++edge) {
+            const unsigned ends[4][2] = {{CORNER_TL, CORNER_TR}, {CORNER_TR, CORNER_BR}, {CORNER_BL, CORNER_BR}, {CORNER_TL, CORNER_BL}};
+            for (int corners = 0; corners < 4; ++corners) {
+                for (int choice = 0; choice < 3; ++choice) {
+                    const Gradient* first = nullptr;
+                    for (const Tile& t : tiles) {
+                        if (bit(t.spec.mask, ends[edge][0]) != bool(corners & 1) || bit(t.spec.mask, ends[edge][1]) != bool(corners & 2) ||
+                            t.choice[edge] != choice)
+                            continue;
+                        if (!first) {
+                            first = &t.g;
+                            continue;
+                        }
+                        const Gradient& g = t.g;
+                        int n = edge % 2 == 0 ? g.width : g.height;
+                        for (int i = 0; i < n; ++i) {
+                            int x = edge == EDGE_RIGHT ? g.width - 1 : edge == EDGE_LEFT ? 0 : i;
+                            int y = edge == EDGE_BOTTOM ? g.height - 1 : edge == EDGE_TOP ? 0 : i;
+                            spread = std::max(spread, std::abs(g.at(x, y) - first->at(x, y)));
+                        }
+                    }
+                }
+            }
+        }
+        // Seams meet edges at right angles; with cliffs they run straight out of them
+        CHECK_MSG(spread <= (params.cliff > 0.0 ? 1e-6f : 0.01f), c.name << ": edge pixels differ by " << spread);
+        // Across a border the distance changes by at most about a pixel's width
+        CHECK_MSG(distanceJump <= 1.5f / params.width, c.name << ": distance jump " << distanceJump);
+    }
+
+    // Crossings too close to the corners are refused
+    GradientParams params;
+    params.width = params.height = 40;
+    params.spread = 0.49;
+    CHECK(throws<std::invalid_argument>([&] { validateParams(params); }));
+    params.spread = 0.0;
+    params.cliff = 0.3;
+    CHECK(throws<std::invalid_argument>([&] { validateParams(params); }));
+}
+
+
 void testCornerPixelsArePure() {
     GradientParams params = makeParams(48, 48);
     std::vector<Gradient> gradients = allGradients(params, 7);
@@ -1066,6 +1184,7 @@ void testGoldenImages() {
 int main() {
     const std::pair<const char*, void (*)()> tests[] = {
         {"tiles are seamless", testTilesAreSeamless},
+        {"crossings are seamless", testCrossingsAreSeamless},
         {"corner pixels are pure", testCornerPixelsArePure},
         {"seam crosses at seam distance", testSeamCrossesAtSeamDistance},
         {"determinism", testDeterminism},

@@ -66,9 +66,54 @@ struct GradientParams {
     double scale = 0.0;
     int octaves = 4;          ///< number of noise layers for CurveStyle::Fractal, each half the size
     DiagonalConnect diagonals = DiagonalConnect::Top;
+    /**
+     * Largest distance of any seam crossing from `seam` (see TileSpec), so validation can check
+     * that every crossing leaves room for the blend
+     */
+    double spread = 0.0;
+    /**
+     * Distance from the seam that decorations reach; seams keep this far from the tile edges they
+     * do not cross, like the blend, and Gradient::distance covers it
+     */
+    double reach = 0.0;
+    /**
+     * Height of a cliff wall below the top texture. Seams then cross tile edges straight for a
+     * while, and keep the wall's height farther from the bottom edge, so walls line up too.
+     */
+    double cliff = 0.0;
+    /**
+     * Animation phase in [0, 1), or negative for a still tile. Animated seams move smoothly
+     * through a loop of phases, keeping their crossings.
+     */
+    double phase = -1.0;
+    /** Fill Gradient::distance */
+    bool signedDistance = false;
     /** For testing: compute seam distances by brute force instead of the fast method */
     bool referenceDistance = false;
 };
+
+
+/** Tile edges, in the order of TileSpec::crossings */
+enum Edge : int {
+    EDGE_TOP = 0,
+    EDGE_RIGHT = 1,
+    EDGE_BOTTOM = 2,
+    EDGE_LEFT = 3,
+};
+
+
+/**
+ * The corners and seam crossings of one tile. Where an edge runs between a top and a bottom
+ * corner, the seam crosses it at `crossings[edge]` (in tile lengths) from the top corner. Tiles
+ * that share an edge must agree on its crossing.
+ */
+struct TileSpec {
+    unsigned mask = 0;
+    double crossings[4] = {0.5, 0.5, 0.5, 0.5};
+};
+
+/** A tile whose seams all cross at `seam` */
+TileSpec uniformTile(unsigned mask, double seam);
 
 
 /**
@@ -87,6 +132,11 @@ struct Gradient {
     int width = 0;
     int height = 0;
     std::vector<float> weights;
+    /**
+     * With GradientParams::signedDistance: distance to the nearest seam in tile lengths, negative
+     * on the top side, capped at the larger of blend and reach (exact sign beyond)
+     */
+    std::vector<float> distance;
 
     float at(int x, int y) const { return weights[(size_t)y * width + x]; }
 };
@@ -100,6 +150,9 @@ struct Gradient {
  * @param rng random source for the seam shape
  */
 Gradient generateGradient(unsigned mask, const GradientParams& params, std::mt19937_64& rng);
+
+/** Generates the gradient for a tile with the given corners and seam crossings */
+Gradient generateGradient(const TileSpec& spec, const GradientParams& params, std::mt19937_64& rng);
 
 
 /**

@@ -168,22 +168,80 @@ std::vector<double> seamNoise(int n, double rms, double length, const GradientPa
 
 
 /**
- * A seam inside one tile: a line from one edge to the opposite edge, or a quarter arc around a
- * corner. The canonical (noise-free) shape is perturbed by per-sample offsets, perpendicular to
- * the line or radial for the arc.
+ * A seam inside one tile: a line from one edge to the opposite edge, or an arc around a corner.
+ * The canonical (noise-free) shape is perturbed by per-sample offsets, perpendicular to the line
+ * or radial for the arc.
+ *
+ * A line runs at `a` across the tile where it leaves its first edge and at `b` where it reaches
+ * the opposite one, easing between them so that it meets both edges at a right angle. An arc
+ * leaves the horizontal edge at `p` from its corner and the vertical edge at `q`: a circle when
+ * they are equal, otherwise an ellipse. With `straight` above zero, both shapes run straight out
+ * of the edges for that distance before bending.
  */
 struct Curve {
     bool isArc = false;
     bool horizontal = false; ///< line: runs from the left edge to the right edge, offsets along y
     bool insideLow = false;  ///< line: the inside region has a smaller coordinate than the line
+    double a = 0.0, b = 0.0; ///< line: canonical coordinate at both ends
     Vec2 corner;             ///< arc: the corner it curves around
-    double base = 0.0;       ///< line: canonical coordinate; arc: canonical radius
+    double p = 0.0, q = 0.0; ///< arc: crossing distances from the corner along the horizontal and vertical edges
+    double straight = 0.0;
     Material inside = Material::Top;
     std::vector<double> offsets;
     std::vector<Vec2> points;
     double minOffset = 0.0, maxOffset = 0.0; ///< range of offsets, set by perturbCurve
+    // Arc samples that are not a circle: angle from the corner and canonical radius of each
+    std::vector<double> angles, radii;
+    double minRadius = 0.0, maxRadius = 0.0; ///< range of radius + offset, set by perturbCurve
 
-    double length() const { return isArc ? HALF_PI * base : 1.0; }
+    bool isCircle() const { return isArc && p == q && straight == 0.0; }
+
+    double ellipseLength() const {
+        double rx = p - straight, ry = q - straight; // Ramanujan's approximation, quartered
+        return 0.25 * PI * (3.0 * (rx + ry) - std::sqrt((3.0 * rx + ry) * (rx + 3.0 * ry)));
+    }
+
+    double length() const {
+        if (!isArc)
+            return 1.0;
+        return isCircle() ? HALF_PI * p : 2.0 * straight + ellipseLength();
+    }
+
+    /** Canonical coordinate of a line at parameter t */
+    double lineBase(double t) const {
+        if (a == b)
+            return a;
+        double ease = straight > 0.0 ? smoothstep(straight, 1.0 - straight, t) : smoothstep(0.0, 1.0, t);
+        return a + (b - a) * ease;
+    }
+
+    /** Canonical point of an arc at parameter t, relative to the corner, as distances along the edges */
+    Vec2 arcBase(double t) const {
+        if (isCircle())
+            return {p * std::cos(t * HALF_PI), p * std::sin(t * HALF_PI)};
+        double ellipse = ellipseLength(), total = 2.0 * straight + ellipse, s = t * total;
+        if (s <= straight)
+            return {p, s};
+        if (s >= straight + ellipse)
+            return {total - s, q};
+        double angle = (s - straight) / ellipse * HALF_PI;
+        return {straight + (p - straight) * std::cos(angle), straight + (q - straight) * std::sin(angle)};
+    }
+
+    /** Distance of the canonical point at t from the nearest edge the curve crosses */
+    double edgeDistance(double t) const {
+        if (!isArc)
+            return std::min(t, 1.0 - t);
+        Vec2 base = arcBase(t);
+        return std::min(base.x, base.y);
+    }
+
+    /** Tile-space point at distance `radius` from the corner in the direction (c, s) */
+    Vec2 arcPoint(double c, double s, double radius) const {
+        double dx = corner.x == 0.0 ? 1.0 : -1.0;
+        double dy = corner.y == 0.0 ? 1.0 : -1.0;
+        return {corner.x + dx * radius * c, corner.y + dy * radius * s};
+    }
 
     /** Offset at curve parameter t in [0, 1] */
     double offsetAt(double t) const {
@@ -193,55 +251,69 @@ struct Curve {
         return offsets[i] * (1.0 - frac) + offsets[i + 1] * frac;
     }
 
-    /** Position for parameter t at a given radius (arc) or coordinate (line) */
-    Vec2 pointAt(double t, double value) const {
-        if (isArc) {
-            double angle = t * HALF_PI;
-            double dx = corner.x == 0.0 ? 1.0 : -1.0;
-            double dy = corner.y == 0.0 ? 1.0 : -1.0;
-            return {corner.x + dx * value * std::cos(angle), corner.y + dy * value * std::sin(angle)};
-        }
-        return horizontal ? Vec2{t, value} : Vec2{value, t};
+    /** Radius plus offset of a non-circular arc in the direction `angle` */
+    double radiusAt(double angle) const {
+        size_t i = std::upper_bound(angles.begin(), angles.end(), angle) - angles.begin();
+        if (i == 0)
+            return radii.front() + offsets.front();
+        if (i >= angles.size())
+            return radii.back() + offsets.back();
+        double span = angles[i] - angles[i - 1];
+        double frac = span > 0.0 ? (angle - angles[i - 1]) / span : 0.0;
+        return (radii[i - 1] + offsets[i - 1]) * (1.0 - frac) + (radii[i] + offsets[i]) * frac;
     }
 
-    bool contains(Vec2 p) const {
+    bool contains(Vec2 pt) const {
         if (isArc) {
-            double a = std::abs(p.x - corner.x);
-            double b = std::abs(p.y - corner.y);
-            double r2 = a * a + b * b;
-            double low = std::max(0.0, base + minOffset), high = base + maxOffset;
-            if (r2 < low * low)
+            double x = std::abs(pt.x - corner.x);
+            double y = std::abs(pt.y - corner.y);
+            double r2 = x * x + y * y;
+            if (isCircle()) {
+                double low = std::max(0.0, p + minOffset), high = p + maxOffset;
+                if (r2 < low * low)
+                    return true;
+                if (r2 >= high * high)
+                    return false;
+                double t = std::atan2(y, x) / HALF_PI;
+                return std::sqrt(r2) < p + offsetAt(t);
+            }
+            if (r2 < minRadius * minRadius)
                 return true;
-            if (r2 >= high * high)
+            if (r2 >= maxRadius * maxRadius)
                 return false;
-            double t = std::atan2(b, a) / HALF_PI;
-            return std::sqrt(r2) < base + offsetAt(t);
+            return std::sqrt(r2) < radiusAt(std::atan2(y, x));
         }
-        double along = horizontal ? p.x : p.y;
-        double across = horizontal ? p.y : p.x;
-        double seam = base + offsetAt(along);
+        double along = horizontal ? pt.x : pt.y;
+        double across = horizontal ? pt.y : pt.x;
+        double seam = lineBase(along) + offsetAt(along);
         return insideLow ? across < seam : across > seam;
     }
 };
 
 
-Curve makeLine(bool horizontal, double base, bool insideLow) {
+/** A line from crossing `a` on the first edge to `b` on the opposite one */
+Curve makeLine(bool horizontal, double a, double b, bool insideLow, double straight) {
     Curve c;
     c.horizontal = horizontal;
-    c.base = base;
+    c.a = a;
+    c.b = b;
     c.insideLow = insideLow;
+    c.straight = straight;
     c.inside = Material::Top;
     return c;
 }
 
 
-Curve makeArc(unsigned cornerBit, double radius, Material inside) {
+/** An arc around a corner, crossing the horizontal edge at p and the vertical edge at q from it */
+Curve makeArc(unsigned cornerBit, double p, double q, Material inside, double straight) {
     Curve c;
     c.isArc = true;
     c.corner = {(cornerBit == CORNER_TR || cornerBit == CORNER_BR) ? 1.0 : 0.0,
                 (cornerBit == CORNER_BL || cornerBit == CORNER_BR) ? 1.0 : 0.0};
-    c.base = radius;
+    c.p = p;
+    c.q = q;
     c.inside = inside;
+    c.straight = straight;
     return c;
 }
 
@@ -255,12 +327,31 @@ struct TileShape {
 };
 
 
-TileShape tileShape(unsigned mask, const GradientParams& params) {
-    const double s = params.seam;
+/** The edges that meet at a corner: the horizontal one first, then the vertical one */
+void cornerEdges(unsigned corner, int& horizontal, int& vertical) {
+    horizontal = (corner == CORNER_TL || corner == CORNER_TR) ? EDGE_TOP : EDGE_BOTTOM;
+    vertical = (corner == CORNER_TL || corner == CORNER_BL) ? EDGE_LEFT : EDGE_RIGHT;
+}
+
+
+TileShape tileShape(const TileSpec& spec, const GradientParams& params, double straight) {
+    const unsigned mask = spec.mask & 15u;
+    const double* c = spec.crossings;
     const unsigned corners[4] = {CORNER_TL, CORNER_TR, CORNER_BL, CORNER_BR};
     int topCount = 0;
-    for (unsigned c : corners)
-        topCount += (mask & c) ? 1 : 0;
+    for (unsigned corner : corners)
+        topCount += (mask & corner) ? 1 : 0;
+
+    // An arc around `corner`: its crossings are measured from the top corner of each edge, so
+    // from this corner if it is top texture, otherwise from the far end
+    auto arc = [&](unsigned corner, Material inside) {
+        int h, v;
+        cornerEdges(corner, h, v);
+        bool fromHere = (mask & corner) != 0;
+        double p = fromHere ? c[h] : 1.0 - c[h];
+        double q = fromHere ? c[v] : 1.0 - c[v];
+        return makeArc(corner, p, q, inside, straight);
+    };
 
     TileShape shape;
     switch (topCount) {
@@ -273,38 +364,45 @@ TileShape tileShape(unsigned mask, const GradientParams& params) {
     case 1:
         // A quarter disc of top texture around the one top corner
         shape.outside = Material::Bottom;
-        shape.curves.push_back(makeArc(mask, s, Material::Top));
+        shape.curves.push_back(arc(mask, Material::Top));
         break;
     case 3:
         // A quarter disc of bottom texture around the one bottom corner
         shape.outside = Material::Top;
-        shape.curves.push_back(makeArc(~mask & 15u, 1.0 - s, Material::Bottom));
+        shape.curves.push_back(arc(~mask & 15u, Material::Bottom));
         break;
     default:
         shape.outside = Material::Bottom;
         if (mask == (CORNER_TL | CORNER_TR))
-            shape.curves.push_back(makeLine(true, s, true));
+            shape.curves.push_back(makeLine(true, c[EDGE_LEFT], c[EDGE_RIGHT], true, straight));
         else if (mask == (CORNER_BL | CORNER_BR))
-            shape.curves.push_back(makeLine(true, 1.0 - s, false));
+            shape.curves.push_back(makeLine(true, 1.0 - c[EDGE_LEFT], 1.0 - c[EDGE_RIGHT], false, straight));
         else if (mask == (CORNER_TL | CORNER_BL))
-            shape.curves.push_back(makeLine(false, s, true));
+            shape.curves.push_back(makeLine(false, c[EDGE_TOP], c[EDGE_BOTTOM], true, straight));
         else if (mask == (CORNER_TR | CORNER_BR))
-            shape.curves.push_back(makeLine(false, 1.0 - s, false));
+            shape.curves.push_back(makeLine(false, 1.0 - c[EDGE_TOP], 1.0 - c[EDGE_BOTTOM], false, straight));
         else {
             // Diagonal: two opposite corners of each texture
             Material keep = params.diagonals == DiagonalConnect::Top ? Material::Top : Material::Bottom;
             shape.outside = keep;
-            for (unsigned c : corners) {
-                bool isTop = (mask & c) != 0;
+            for (unsigned corner : corners) {
+                bool isTop = (mask & corner) != 0;
                 if (keep == Material::Top && !isTop)
-                    shape.curves.push_back(makeArc(c, 1.0 - s, Material::Bottom));
+                    shape.curves.push_back(arc(corner, Material::Bottom));
                 else if (keep == Material::Bottom && isTop)
-                    shape.curves.push_back(makeArc(c, s, Material::Top));
+                    shape.curves.push_back(arc(corner, Material::Top));
             }
         }
         break;
     }
     return shape;
+}
+
+
+/** Seams keep at least this far from tile edges they do not cross */
+double edgeMargin(const GradientParams& params) {
+    const double pixel = 1.0 / std::min(params.width, params.height);
+    return std::max({params.blend, params.reach, params.cliff}) + pixel;
 }
 
 
@@ -316,53 +414,117 @@ TileShape tileShape(unsigned mask, const GradientParams& params) {
  *   straight crossing there (the band is wider than the blend distance).
  * - Elsewhere the curve stays at least the blend distance away from every tile edge, so the
  *   noisy part never influences pixels on the tile border.
+ * With a cliff, the quiet band near crossings also covers the wall height, and the curve keeps
+ * the wall height farther from the bottom edge, so walls never reach a tile border either.
  */
 void perturbCurve(Curve& curve, const GradientParams& params, std::mt19937_64& rng) {
-    const double pixel = 1.0 / std::min(params.width, params.height);
-    const double margin = params.blend + pixel;
+    const double margin = edgeMargin(params);
+    const double quiet = margin + params.cliff;
     const double ramp = std::max(margin, 0.15);
     const int perTile = params.samples > 0 ? params.samples - 1 : std::max(params.width, params.height);
     const int n = std::max(3, (int)std::lround(perTile * curve.length()) + 1);
 
-    curve.offsets = seamNoise(n, params.roughness * std::sqrt(curve.length()), curve.length(), params, rng);
+    const double rms = params.roughness * std::sqrt(curve.length());
+    curve.offsets = seamNoise(n, rms, curve.length(), params, rng);
+    if (params.phase >= 0.0) {
+        // Animation: blend two independent shapes around a circle, so the loop closes
+        std::vector<double> other = seamNoise(n, rms, curve.length(), params, rng);
+        double c = std::cos(2.0 * PI * params.phase), s = std::sin(2.0 * PI * params.phase);
+        for (int i = 0; i < n; ++i)
+            curve.offsets[i] = curve.offsets[i] * c + other[i] * s;
+    }
 
     // Fade the noise out near the crossed edges
     for (int i = 0; i < n; ++i) {
         double t = (double)i / (n - 1);
-        double edgeDistance = curve.isArc
-            ? curve.base * std::min(std::sin(t * HALF_PI), std::cos(t * HALF_PI))
-            : std::min(t, 1.0 - t);
-        curve.offsets[i] *= smoothstep(margin, margin + ramp, edgeDistance);
+        curve.offsets[i] *= smoothstep(quiet, quiet + ramp, curve.edgeDistance(t));
     }
 
-    // Scale the noise down if it would bring the curve within `margin` of any tile edge
+    // Canonical samples of non-circular arcs
+    const bool circle = curve.isCircle();
+    std::vector<Vec2> bases;
+    if (curve.isArc && !circle) {
+        bases.resize(n);
+        curve.angles.resize(n);
+        curve.radii.resize(n);
+        for (int i = 0; i < n; ++i) {
+            bases[i] = curve.arcBase((double)i / (n - 1));
+            curve.radii[i] = std::sqrt(dot(bases[i], bases[i]));
+            curve.angles[i] = std::atan2(bases[i].y, bases[i].x);
+        }
+    }
+
+    // Scale the noise down if it would bring the curve within `margin` of any tile edge (and
+    // within the cliff height of the bottom edge)
+    const double bottomLimit = 1.0 - margin - params.cliff;
     double scale = 1.0;
     for (int i = 0; i < n; ++i) {
         double offset = curve.offsets[i];
         if (offset == 0.0)
             continue;
-        double low, high; // allowed range of the radius (arc) or coordinate (line)
+        double low, high, base; // allowed range of the radius (arc) or coordinate (line)
         if (curve.isArc) {
-            double angle = (double)i / (n - 1) * HALF_PI;
-            double c = std::cos(angle), s = std::sin(angle);
-            low = margin / std::min(c, s);
-            high = (1.0 - margin) / std::max(c, s);
+            double c, s;
+            if (circle) {
+                double angle = (double)i / (n - 1) * HALF_PI;
+                c = std::cos(angle);
+                s = std::sin(angle);
+                base = curve.p;
+            } else {
+                base = curve.radii[i];
+                c = bases[i].x / base;
+                s = bases[i].y / base;
+            }
+            // Distances from the corner along each axis must stay within the tile's margins
+            double lowY = margin, highY = 1.0 - margin;
+            if (params.cliff > 0.0) {
+                if (curve.corner.y == 0.0)
+                    highY = bottomLimit;
+                else
+                    lowY = margin + params.cliff;
+            }
+            if (params.cliff > 0.0 || !circle) {
+                low = std::max(c > 0.0 ? margin / c : 0.0, s > 0.0 ? lowY / s : 0.0);
+                high = std::min(c > 0.0 ? (1.0 - margin) / c : HUGE_VAL, s > 0.0 ? highY / s : HUGE_VAL);
+            } else {
+                low = margin / std::min(c, s);
+                high = (1.0 - margin) / std::max(c, s);
+            }
         } else {
+            base = curve.lineBase((double)i / (n - 1));
             low = margin;
-            high = 1.0 - margin;
+            high = curve.horizontal && params.cliff > 0.0 ? bottomLimit : 1.0 - margin;
         }
-        double limit = offset > 0.0 ? (high - curve.base) / offset : (low - curve.base) / offset;
+        double limit = offset > 0.0 ? (high - base) / offset : (low - base) / offset;
         scale = std::min(scale, std::max(0.0, limit));
     }
 
     curve.points.resize(n);
     curve.minOffset = curve.maxOffset = 0.0;
+    curve.minRadius = HUGE_VAL;
+    curve.maxRadius = 0.0;
     for (int i = 0; i < n; ++i) {
         curve.offsets[i] *= scale;
         curve.minOffset = std::min(curve.minOffset, curve.offsets[i]);
         curve.maxOffset = std::max(curve.maxOffset, curve.offsets[i]);
         double t = (double)i / (n - 1);
-        curve.points[i] = curve.pointAt(t, curve.base + curve.offsets[i]);
+        if (!curve.isArc) {
+            double value = curve.lineBase(t) + curve.offsets[i];
+            curve.points[i] = curve.horizontal ? Vec2{t, value} : Vec2{value, t};
+        } else if (circle) {
+            double angle = t * HALF_PI;
+            curve.points[i] = curve.arcPoint(std::cos(angle), std::sin(angle), curve.p + curve.offsets[i]);
+        } else {
+            double radius = curve.radii[i] + curve.offsets[i];
+            curve.points[i] = curve.arcPoint(bases[i].x / curve.radii[i], bases[i].y / curve.radii[i], radius);
+            curve.minRadius = std::min(curve.minRadius, radius);
+            curve.maxRadius = std::max(curve.maxRadius, radius);
+        }
+    }
+    if (curve.isArc && !circle) {
+        // Interpolating between samples can dip a little below the smallest sample
+        curve.minRadius = std::max(0.0, curve.minRadius - 1e-9);
+        curve.maxRadius += 1e-9;
     }
 }
 
@@ -481,12 +643,23 @@ std::vector<double> distanceField(const std::vector<Segment>& segments, int w, i
 } // namespace
 
 
+TileSpec uniformTile(unsigned mask, double seam) {
+    TileSpec spec;
+    spec.mask = mask;
+    for (double& c : spec.crossings)
+        c = seam;
+    return spec;
+}
+
+
 std::vector<std::string> validateParams(GradientParams& params) {
     std::vector<std::string> warnings;
     if (params.width < 2 || params.height < 2)
         throw std::invalid_argument("Tiles must be at least 2x2 pixels");
     if (!(params.seam > 0.0 && params.seam < 1.0))
         throw std::invalid_argument("seam must be between 0 and 1 (exclusive)");
+    if (!(params.spread >= 0.0) || !(params.seam - params.spread > 0.0 && params.seam + params.spread < 1.0))
+        throw std::invalid_argument("seam crossings must stay between 0 and 1 (exclusive)");
     if (!(params.blend >= 0.0))
         throw std::invalid_argument("blend must not be negative");
     if (!(params.roughness >= 0.0))
@@ -499,11 +672,14 @@ std::vector<std::string> validateParams(GradientParams& params) {
         throw std::invalid_argument("scale must not be negative");
     if (params.octaves < 1 || params.octaves > 16)
         throw std::invalid_argument("octaves must be between 1 and 16");
+    if (!(params.reach >= 0.0) || !(params.cliff >= 0.0))
+        throw std::invalid_argument("decoration widths and cliff heights must not be negative");
 
     // Each corner pixel must be pure texture, otherwise the four tiles meeting at a corner can
     // disagree. That needs the blend to fit between the seam crossing and the tile corners.
     double pixel = 1.0 / std::min(params.width, params.height);
-    double maxBlend = std::min(params.seam, 1.0 - params.seam) - pixel;
+    double nearest = std::min(params.seam, 1.0 - params.seam) - params.spread;
+    double maxBlend = nearest - pixel;
     if (maxBlend <= 0.0)
         throw std::invalid_argument("seam is too close to the tile edge for this tile size");
     if (params.blend > maxBlend) {
@@ -514,19 +690,44 @@ std::vector<std::string> validateParams(GradientParams& params) {
         warnings.push_back(message.str());
         params.blend = maxBlend;
     }
+    if (params.reach > maxBlend) {
+        std::ostringstream message;
+        message.precision(3);
+        message << "decorations reaching " << params.reach << " from the seam do not fit between the seam and the "
+                << "tile corners; reaching " << maxBlend << " instead";
+        warnings.push_back(message.str());
+        params.reach = maxBlend;
+    }
+    // A cliff needs room for the wall below the seam and for straight crossings
+    if (params.cliff > 0.0 && edgeMargin(params) + params.cliff + pixel > nearest) {
+        std::ostringstream message;
+        message.precision(3);
+        message << "a cliff of " << params.cliff << " does not fit: the seam crossings need room for the blend "
+                << "and the wall twice over; lower the cliff or the blend, or move the seam towards 0.5";
+        throw std::invalid_argument(message.str());
+    }
     return warnings;
 }
 
 
 Gradient generateGradient(unsigned mask, const GradientParams& params, std::mt19937_64& rng) {
+    return generateGradient(uniformTile(mask, params.seam), params, rng);
+}
+
+
+Gradient generateGradient(const TileSpec& spec, const GradientParams& params, std::mt19937_64& rng) {
     const int w = params.width, h = params.height;
     Gradient g;
     g.width = w;
     g.height = h;
 
-    TileShape shape = tileShape(mask & 15u, params);
+    const double straight = params.cliff > 0.0 ? edgeMargin(params) + params.cliff : 0.0;
+    TileShape shape = tileShape(spec, params, straight);
+    const double cap = std::max(params.blend, params.reach);
     if (shape.curves.empty()) {
         g.weights.assign((size_t)w * h, shape.outside == Material::Top ? 0.0f : 1.0f);
+        if (params.signedDistance)
+            g.distance.assign((size_t)w * h, (float)(shape.outside == Material::Top ? -cap : cap));
         return g;
     }
     for (Curve& c : shape.curves)
@@ -541,14 +742,18 @@ Gradient generateGradient(unsigned mask, const GradientParams& params, std::mt19
     }
     // With no blend distance, every pixel is purely the texture on its side of the seam
     const double blend = params.blend;
+    const double reach = params.signedDistance ? cap : blend;
     std::vector<double> distance;
-    if (blend > 0.0)
-        distance = params.referenceDistance ? distanceFieldReference(segments, w, h, blend)
-                                            : distanceField(segments, w, h, blend);
+    if (reach > 0.0)
+        distance = params.referenceDistance ? distanceFieldReference(segments, w, h, reach)
+                                            : distanceField(segments, w, h, reach);
 
     g.weights.resize((size_t)w * h);
+    if (params.signedDistance)
+        g.distance.resize((size_t)w * h);
     for (int y = 0; y < h; ++y) {
         for (int x = 0; x < w; ++x) {
+            const size_t i = (size_t)y * w + x;
             Vec2 p{(x + 0.5) / w, (y + 0.5) / h};
             Material m = shape.outside;
             for (const Curve& c : shape.curves) {
@@ -557,9 +762,12 @@ Gradient generateGradient(unsigned mask, const GradientParams& params, std::mt19
                     break;
                 }
             }
-            double half = blend > 0.0 ? 0.5 * distance[(size_t)y * w + x] / blend : 0.5;
+            double d = reach > 0.0 ? distance[i] : 0.0;
+            double half = blend > 0.0 ? 0.5 * std::min(d, blend) / blend : 0.5;
             double weight = m == Material::Bottom ? 0.5 + half : 0.5 - half;
-            g.weights[(size_t)y * w + x] = (float)std::clamp(weight, 0.0, 1.0);
+            g.weights[i] = (float)std::clamp(weight, 0.0, 1.0);
+            if (params.signedDistance)
+                g.distance[i] = (float)(m == Material::Bottom ? d : -d);
         }
     }
     return g;
