@@ -38,6 +38,8 @@ void printUsage(std::ostream& out) {
            "                           gamemaker16: GameMaker tile set for the 16-tile auto tile\n"
            "                           rpgmaker: RPG Maker MV/MZ/VX/VX Ace autotile (A2 block)\n"
            "                           rpgmaker-xp: RPG Maker XP autotile\n"
+           "                           paths: 16 path tiles that join their side neighbours\n"
+           "                             (roads, rivers), after the plain bottom texture\n"
            "      --variants <n>       generate n versions of every tile into the same sheet,\n"
            "                           side by side; a map can mix them to hide repetition\n"
            "      --count <n>          generate n sheets with consecutive seeds, written as\n"

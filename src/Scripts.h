@@ -37,7 +37,7 @@ CornerPlacement cornerPlacement(const TileSet& set, Layout layout);
  * the connected tiles between them, picking crossings and variants from each edge's and cell's
  * position. It updates whenever the painted layer changes, in the editor too. For corner tile sets.
  *
- * @throws std::invalid_argument for blob tile sets (use Godot's terrains for those)
+ * @throws std::invalid_argument for blob and path tile sets (use Godot's terrains for those)
  */
 std::string godotScript(const TileSet& set, Layout layout, const ExportInfo& info);
 
@@ -45,7 +45,7 @@ std::string godotScript(const TileSet& set, Layout layout, const ExportInfo& inf
 /**
  * GML functions (GameMaker Studio 2.3 and later) that fill a tile map from a ds_grid of terrain
  * numbers: corner tile sets read the grid as map points with a tile between every four, blob
- * tile sets read it as cells (layered sets one terrain at a time). Picks crossings and variants
+ * and path tile sets read it as cells (layered sets one terrain at a time). Picks crossings and variants
  * from each edge's and cell's position.
  *
  * @param prefix start of the functions' names
@@ -54,8 +54,8 @@ std::string gmlScript(const TileSet& set, Layout layout, const std::string& pref
 
 
 /**
- * A GameMaker 1.x script that adds tiles with tile_add for a ds_grid: blob tile sets (blob and
- * gamemaker layouts) read the grid as cells of 0 and 1; corner tile sets read it as map points of
+ * A GameMaker 1.x script that adds tiles with tile_add for a ds_grid: blob and path tile sets
+ * (blob, gamemaker and paths layouts) read the grid as cells of 0 and 1; corner tile sets read it as map points of
  * terrain numbers, with a tile between every four
  *
  * @param scriptName name of the script resource the code is meant for

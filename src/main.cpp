@@ -289,7 +289,7 @@ int run(int argc, char* argv[]) {
     std::vector<std::string> warnings;
     ct::GradientParams params = ct::resolveSettings(settings, width, height, warnings);
     const ct::LayoutInfo& layout = ct::layoutInfo(options.layout);
-    if (layout.kind == ct::TileKind::Blob) {
+    if (layout.kind != ct::TileKind::Corner) {
         if (width % 2 != 0 || height % 2 != 0)
             throw std::runtime_error(std::string("The ") + layout.name + " layout needs an even tile width and height");
         // Blob tiles are built from quarter tiles, where the blend must fit around the seam too
@@ -336,11 +336,12 @@ int run(int argc, char* argv[]) {
     if ((!options.gml.empty() || !options.gml1.empty() || !options.gdscript.empty()) && rpgMaker)
         throw ct::UsageError("RPG Maker layouts are placed by RPG Maker itself, not by scripts");
     if (!options.gdscript.empty() && layout.kind != ct::TileKind::Corner)
-        throw ct::UsageError("--gdscript is for corner layouts (dual, legacy, gamemaker16); blob layouts use Godot's terrains");
-    if (!options.gml1.empty() && (settings.frames > 1 || (layout.kind == ct::TileKind::Blob && terrainCount > 2)))
-        throw ct::UsageError("--gml1 places still tiles, and blob tiles of two terrains only");
-    if (!options.gml1.empty() && layout.kind == ct::TileKind::Blob && options.variants > 1)
-        throw ct::UsageError("--gml1 places blob tiles of a single variant");
+        throw ct::UsageError("--gdscript is for corner layouts (dual, legacy, gamemaker16); blob and path layouts "
+                             "use Godot's terrains");
+    if (!options.gml1.empty() && (settings.frames > 1 || (layout.kind != ct::TileKind::Corner && terrainCount > 2)))
+        throw ct::UsageError("--gml1 places still tiles, and blob and path tiles of two terrains only");
+    if (!options.gml1.empty() && layout.kind != ct::TileKind::Corner && options.variants > 1)
+        throw ct::UsageError("--gml1 places blob and path tiles of a single variant");
     if (settings.padding > 0 && (options.layout == ct::Layout::RpgMaker || options.layout == ct::Layout::RpgMakerXp))
         throw ct::UsageError("RPG Maker autotiles cannot have padding");
     if (options.mask && terrainCount > 5)

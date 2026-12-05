@@ -166,6 +166,18 @@ const std::vector<int>& blobTiles() {
 }
 
 
+const std::vector<int>& pathTiles() {
+    static const std::vector<int> tiles = [] {
+        std::vector<int> result;
+        for (int sides = 0; sides < 16; ++sides)
+            result.push_back(((sides & 1) ? BLOB_N : 0) | ((sides & 2) ? BLOB_E : 0) | ((sides & 4) ? BLOB_S : 0) |
+                             ((sides & 8) ? BLOB_W : 0));
+        return result;
+    }();
+    return tiles;
+}
+
+
 GradientParams quarterParams(const GradientParams& params) {
     GradientParams quarter = params;
     quarter.width = params.width / 2;
@@ -327,7 +339,7 @@ TileSet generateTileSet(const TileSetInputs& inputs, const TileSetOptions& optio
     set.kind = options.kind;
     set.terrains = n;
     set.crossings = options.crossings;
-    set.layered = options.kind == TileKind::Blob && n > 2;
+    set.layered = options.kind != TileKind::Corner && n > 2;
     set.variants = options.variants;
     set.frames = options.frames;
     set.tileWidth = width;
@@ -407,7 +419,7 @@ TileSet generateTileSet(const TileSetInputs& inputs, const TileSetOptions& optio
         set.slot_.assign((size_t)power(n, 4) * power(options.crossings, 4), -1);
     } else {
         for (int layer = 0; layer < (set.layered ? n - 1 : 1); ++layer)
-            for (int mask : blobTiles())
+            for (int mask : options.kind == TileKind::Path ? pathTiles() : blobTiles())
                 set.ids.push_back(layer * BLOB_LAYER_STRIDE + mask);
         set.ids.push_back(BLOB_EMPTY);
         set.slot_.assign((size_t)std::max(n - 1, 1) * BLOB_LAYER_STRIDE, -1);
@@ -416,14 +428,15 @@ TileSet generateTileSet(const TileSetInputs& inputs, const TileSetOptions& optio
         set.slot_[set.ids[i]] = (int)i;
 
     // Blob tiles are assembled from quarter tiles, generated first for every layer, variant and frame
-    const int seamLayers = options.kind == TileKind::Blob ? (set.layered ? n - 1 : 1) : n - 1;
+    const int seamLayers = options.kind != TileKind::Corner ? (set.layered ? n - 1 : 1) : n - 1;
     std::vector<Gradient> quarters; // [((layer * variants + variant) * frames + frame) * 16 + mask]
     auto quarterAt = [&](int layer, int variant, int frame) {
         return quarters.begin() + (((size_t)layer * options.variants + variant) * options.frames + frame) * TILE_COUNT;
     };
-    if (options.kind == TileKind::Blob) {
+    if (options.kind != TileKind::Corner) {
         if (width % 2 != 0 || height % 2 != 0)
-            throw std::invalid_argument("Blob tile sets need an even tile width and height");
+            throw std::invalid_argument(std::string(options.kind == TileKind::Path ? "Path" : "Blob") +
+                                        " tile sets need an even tile width and height");
         GradientParams quarter = quarterParams(params);
         validateParams(quarter);
         const int count = seamLayers * options.variants * options.frames * TILE_COUNT;
@@ -484,7 +497,7 @@ TileSet generateTileSet(const TileSetInputs& inputs, const TileSetOptions& optio
             return;
         }
 
-        // Blob tiles: a seam of terrain `above` over terrain `below` (transparent when layered)
+        // Blob and path tiles: a seam of terrain `above` over terrain `below` (transparent when layered)
         const int layer = id == BLOB_EMPTY ? 0 : id / BLOB_LAYER_STRIDE;
         const int mask = id == BLOB_EMPTY ? BLOB_EMPTY : id % BLOB_LAYER_STRIDE;
         const int above = layer + 1;
@@ -588,8 +601,22 @@ const std::vector<LayoutInfo>& layouts() {
         {Layout::GameMaker16, "gamemaker16", TileKind::Corner, false, true, false, false},
         {Layout::RpgMaker, "rpgmaker", TileKind::Blob, false, false, false, false},
         {Layout::RpgMakerXp, "rpgmaker-xp", TileKind::Blob, false, false, false, false},
+        {Layout::Paths, "paths", TileKind::Path, true, true, true, false},
     };
     return all;
+}
+
+
+const char* tileKindName(TileKind kind) {
+    switch (kind) {
+    case TileKind::Corner:
+        return "corner";
+    case TileKind::Blob:
+        return "blob";
+    case TileKind::Path:
+        return "path";
+    }
+    return "?";
 }
 
 
@@ -613,8 +640,7 @@ LayoutBlock layoutBlock(const TileSet& set, Layout layout) {
     const LayoutInfo& info = layoutInfo(layout);
     const std::string name = info.name;
     if (info.kind != set.kind)
-        throw std::invalid_argument("The " + name + " layout needs " +
-                                    (info.kind == TileKind::Corner ? "corner" : "blob") + " tiles");
+        throw std::invalid_argument("The " + name + " layout needs " + tileKindName(info.kind) + " tiles");
     if (set.variants > 1 && !info.variants)
         throw std::invalid_argument("The " + name + " layout cannot hold several variants");
     if (set.frames > 1 && !info.frames)
@@ -672,6 +698,14 @@ LayoutBlock layoutBlock(const TileSet& set, Layout layout) {
         cells = {{0, 0, 0}, {1, 0, INNER_CORNERS}};
         for (const LayoutCell& c : island(2, 2, 0, 1))
             cells.push_back(c);
+        break;
+    case Layout::Paths:
+        block.columns = 4;
+        block.rows = 1 + 4 * (set.layered ? n - 1 : 1);
+        cells.push_back({0, 0, BLOB_EMPTY});
+        for (int layer = 0; layer < (set.layered ? n - 1 : 1); ++layer)
+            for (int sides = 0; sides < 16; ++sides)
+                cells.push_back({sides % 4, 1 + 4 * layer + sides / 4, pathTiles()[sides] + layer * BLOB_LAYER_STRIDE});
         break;
     case Layout::RpgMakerXp:
         block.columns = 3;
@@ -800,7 +834,8 @@ Image renderMap(const TileSet& set, const std::vector<std::string>& grid, int fr
     };
 
     const int w = set.tileWidth, h = set.tileHeight;
-    if (set.kind == TileKind::Blob) {
+    if (set.kind != TileKind::Corner) {
+        const bool paths = set.kind == TileKind::Path;
         const long columns = (long)grid[0].size(), rows = (long)grid.size();
         Image map(w * (int)columns, h * (int)rows, set.channels, set.depth);
         const int layers = set.layered ? set.terrains - 1 : 1;
@@ -820,7 +855,8 @@ Image renderMap(const TileSet& set, const std::vector<std::string>& grid, int fr
                              (topAt(column + 1, row) ? BLOB_E : 0) | (topAt(column + 1, row + 1) ? BLOB_SE : 0) |
                              (topAt(column, row + 1) ? BLOB_S : 0) | (topAt(column - 1, row + 1) ? BLOB_SW : 0) |
                              (topAt(column - 1, row) ? BLOB_W : 0) | (topAt(column - 1, row - 1) ? BLOB_NW : 0);
-                        id = reduceBlobMask(id) + layer * BLOB_LAYER_STRIDE;
+                        id = (paths ? id & (BLOB_N | BLOB_E | BLOB_S | BLOB_W) : reduceBlobMask(id)) +
+                             layer * BLOB_LAYER_STRIDE;
                     } else if (set.layered) {
                         continue;
                     }
@@ -870,6 +906,29 @@ Image renderPreview(const TileSet& set, int frame) {
         "...X.........",
         ".............",
     };
+    // Roads with bends, junctions, a crossroads, a loop and a lone cell
+    static const std::vector<std::string> roads = {
+        ".............",
+        ".XXXXXXX..X..",
+        ".X.....X..X..",
+        ".X..XXXXXXXX.",
+        ".X..X..X.....",
+        ".XXXXX.X..X..",
+        "....X..XXXX..",
+        "....X........",
+        ".............",
+    };
+    if (set.kind == TileKind::Path) {
+        if (set.terrains == 2)
+            return renderMap(set, roads, frame);
+        // Roads of each terrain crossing the ones below
+        std::vector<std::string> grid = roads;
+        for (size_t r = 0; r < grid.size(); ++r)
+            for (size_t c = 0; c < grid[r].size(); ++c)
+                if (grid[r][c] == 'X')
+                    grid[r][c] = (char)('1' + (c / 2 + r) % (set.terrains - 1));
+        return renderMap(set, grid, frame);
+    }
     if (set.terrains == 2)
         return renderMap(set, island, frame);
     // Every terrain, in patches that meet each other

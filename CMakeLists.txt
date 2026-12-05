@@ -190,10 +190,16 @@ if(BUILD_TESTING)
     add_test(NAME cli_scripts
              COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/scripts.png --crossings 2 --variants 2
                      --gdscript ${CT_TEST_OUT}/scripts.gd --gml ${CT_TEST_OUT}/scripts.gml --gml1 ${CT_TEST_OUT}/scripts1.gml)
-    add_test(NAME cli_rejects_gdscript_for_blob
-             COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/x.png --layout blob --gdscript ${CT_TEST_OUT}/x.gd)
     set(CT_TEST_TERRAINS --terrain ${CMAKE_CURRENT_SOURCE_DIR}/test/black128.png --terrain none
                          --terrain ${CMAKE_CURRENT_SOURCE_DIR}/test/white128.png)
+    add_test(NAME cli_paths
+             COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/paths.png --layout paths --variants 2
+                     --preview ${CT_TEST_OUT}/paths_preview.png --tiled ${CT_TEST_OUT}/paths.tsx
+                     --godot ${CT_TEST_OUT}/paths.tres --gml ${CT_TEST_OUT}/paths.gml)
+    add_test(NAME cli_layered_paths
+             COMMAND ct ${CT_TEST_TERRAINS} -o ${CT_TEST_OUT}/layered_paths.png --layout paths --json ${CT_TEST_OUT}/layered_paths.json)
+    add_test(NAME cli_rejects_gdscript_for_blob
+             COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/x.png --layout blob --gdscript ${CT_TEST_OUT}/x.gd)
     add_test(NAME cli_terrains
              COMMAND ct ${CT_TEST_TERRAINS} -o ${CT_TEST_OUT}/terrains.png --mask --preview ${CT_TEST_OUT}/terrains_preview.png
                      --tiled ${CT_TEST_OUT}/terrains.tsx --godot ${CT_TEST_OUT}/terrains.tres --json ${CT_TEST_OUT}/terrains.json)

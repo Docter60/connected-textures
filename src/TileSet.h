@@ -34,6 +34,14 @@ enum class TileKind {
      * beside it are top texture, which leaves 47 tiles. Needs an even tile width and height.
      */
     Blob,
+
+    /**
+     * Each tile fills one map cell of top texture and joins the cells beside it, not those on a
+     * diagonal: paths, roads and rivers ("Match Sides" autotiling). The 16 tiles are blob tiles
+     * with side neighbours only (ids BLOB_N, BLOB_E, BLOB_S and BLOB_W combined); cells of bottom
+     * texture use the plain BLOB_EMPTY tile. Needs an even tile width and height.
+     */
+    Path,
 };
 
 
@@ -57,6 +65,12 @@ int reduceBlobMask(int neighbours);
 
 /** The 47 blob tile ids, in the order of GameMaker's 47-tile auto tile template */
 const std::vector<int>& blobTiles();
+
+/**
+ * The 16 path tile ids, by the sides they join: tile s (N = 1, E = 2, S = 4, W = 8) is the blob
+ * id with those side neighbours
+ */
+const std::vector<int>& pathTiles();
 
 
 /** A sheet cell that holds no tile */
@@ -278,6 +292,13 @@ enum class Layout {
      * corners, and a 3x3 island
      */
     RpgMakerXp,
+
+    /**
+     * Path tiles, 4 per row: the plain bottom texture first, then the 16 tiles from the next row
+     * on, the tile joining sides s (N = 1, E = 2, S = 4, W = 8) at column s % 4, row 1 + s / 4.
+     * Layered sets have a 4-row block per terrain.
+     */
+    Paths,
 };
 
 
@@ -303,6 +324,9 @@ struct LayoutInfo {
 const std::vector<LayoutInfo>& layouts();
 
 const LayoutInfo& layoutInfo(Layout layout);
+
+/** "corner", "blob" or "path" */
+const char* tileKindName(TileKind kind);
 
 /** The layout with the given command-line name */
 std::optional<Layout> findLayout(const std::string& name);

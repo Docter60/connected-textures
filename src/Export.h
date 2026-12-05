@@ -43,8 +43,8 @@ std::string relativeImagePath(const fs::path& file, const fs::path& image);
 
 /**
  * A Tiled tile set (.tsx) for the sheet, with a Wang set for automatic terrain painting: a corner
- * set for corner tiles, with a colour per terrain (the highest first), or a mixed set for blob
- * tiles. Variants become alternatives that Tiled picks at random, and frames become tile
+ * set for corner tiles, with a colour per terrain (the highest first), a mixed set for blob
+ * tiles, or an edge set for path tiles. Variants become alternatives that Tiled picks at random, and frames become tile
  * animations. Tiles for other crossings than the first are left out of the Wang set (Tiled cannot
  * keep neighbours' crossings in step). Tiled cannot mark a blob tile with no neighbours, so the
  * isolated tile and the plain bottom tile are left out too.
@@ -54,8 +54,8 @@ std::string tiledTileset(const TileSet& set, Layout layout, const ExportInfo& in
 
 /**
  * A Godot 4 TileSet resource (.tres) with a terrain set: "Match Corners" for corner tiles, with
- * a terrain for each texture (the highest first), or "Match Corners and Sides" for blob tiles,
- * with a terrain for each texture drawn over the one below. Variants become alternatives with
+ * a terrain for each texture (the highest first), or "Match Corners and Sides" for blob tiles
+ * ("Match Sides" for path tiles), with a terrain for each texture drawn over the one below. Variants become alternatives with
  * equal probability, and frames become tile animations. As in Tiled, only tiles with the first
  * crossing on every edge take part in terrain painting.
  */

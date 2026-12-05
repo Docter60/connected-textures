@@ -75,7 +75,9 @@ int plainTile(const TileSet& set, int t) {
     }
     if (t == 0)
         return BLOB_EMPTY;
-    return set.layered ? (t - 1) * BLOB_LAYER_STRIDE + 255 : 255;
+    // Path sets have no plain tile above the lowest terrain: the crossroads stands for it
+    const int full = set.kind == TileKind::Path ? (BLOB_N | BLOB_E | BLOB_S | BLOB_W) : 255;
+    return set.layered ? (t - 1) * BLOB_LAYER_STRIDE + full : full;
 }
 
 
@@ -203,7 +205,7 @@ std::string tiledTileset(const TileSet& set, Layout layout, const ExportInfo& in
     }
 
     out << " <wangsets>\n"
-        << "  <wangset name=\"" << xmlEscape(info.name) << "\" type=\"" << (corner ? "corner" : "mixed")
+        << "  <wangset name=\"" << xmlEscape(info.name) << "\" type=\"" << (corner ? "corner" : set.kind == TileKind::Path ? "edge" : "mixed")
         << "\" tile=\"" << findTile(cells, grid, plainTile(set, highest)) << "\">\n";
     for (int t = highest; t >= lowestColored; --t) {
         const int plain = plainTile(set, t);
@@ -226,7 +228,8 @@ std::string tiledTileset(const TileSet& set, Layout layout, const ExportInfo& in
             if (mask == 0)
                 continue; // Tiled ignores a Wang id with nothing set
             const int color = n - set.blobTerrain(cell.id);
-            // The blob neighbour bits are in the same clockwise order as Tiled's Wang ids
+            // The blob neighbour bits are in the same clockwise order as Tiled's Wang ids (path
+            // tiles have side bits only)
             for (int i = 0; i < 8; ++i)
                 wang[i] = ((mask >> i) & 1) * color;
         }
@@ -308,7 +311,7 @@ std::string godotTileset(const TileSet& set, Layout layout, const ExportInfo& in
     };
     out << "\n[resource]\n"
         << "tile_size = Vector2i(" << set.tileWidth << ", " << set.tileHeight << ")\n"
-        << "terrain_set_0/mode = " << (corner ? 1 : 0) << "\n";
+        << "terrain_set_0/mode = " << (corner ? 1 : set.kind == TileKind::Path ? 2 : 0) << "\n";
     for (int t = n - 1; t >= (corner ? 0 : 1); --t) {
         const int g = godotTerrain(t);
         out << "terrain_set_0/terrain_" << g << "/name = " << quoted(info.terrainName(t)) << "\n"
@@ -428,7 +431,7 @@ std::string sheetJson(const TileSet& set, Layout layout, const ExportInfo& info)
         << "  \"rows\": " << grid.rows << ",\n"
         << "  \"padding\": " << info.padding << ",\n"
         << "  \"layout\": " << jsonString(layoutInfo(layout).name) << ",\n"
-        << "  \"kind\": " << jsonString(corner ? "corner" : "blob") << ",\n"
+        << "  \"kind\": " << jsonString(tileKindName(set.kind)) << ",\n"
         << "  \"layered\": " << (set.layered ? "true" : "false") << ",\n"
         << "  \"terrains\": [";
     for (int t = 0; t < set.terrains; ++t)

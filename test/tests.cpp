@@ -1131,6 +1131,93 @@ void testScripts() {
 }
 
 
+void testPathTiles() {
+    // The 16 path tiles: every combination of side neighbours, in side order N 1, E 2, S 4, W 8
+    const std::vector<int>& paths = pathTiles();
+    CHECK(paths.size() == 16 && paths[0] == 0 && paths[5] == (BLOB_N | BLOB_S) && paths[15] == (BLOB_N | BLOB_E | BLOB_S | BLOB_W));
+    bool sidesOnly = true;
+    for (int mask : paths)
+        sidesOnly = sidesOnly && (mask & ~(BLOB_N | BLOB_E | BLOB_S | BLOB_W)) == 0 && reduceBlobMask(mask) == mask;
+    CHECK(sidesOnly);
+
+    const int size = 32;
+    Image white = solidImage(size, size, {255}), black = solidImage(size, size, {0});
+    TileSetOptions options;
+    options.params = makeParams(size, size);
+    options.kind = TileKind::Path;
+    options.variants = 2;
+    options.seed = 77;
+    TileSet set = generateTileSet(white, black, options);
+    CHECK(set.ids.size() == 17 && set.image(BLOB_EMPTY).pixels == black.pixels);
+
+    // A path tile is the blob tile with the same neighbours
+    options.kind = TileKind::Blob;
+    TileSet blob = generateTileSet(white, black, options);
+    bool sameAsBlob = true;
+    for (int mask : paths)
+        for (int variant = 0; variant < 2; ++variant)
+            sameAsBlob = sameAsBlob && set.image(mask, variant).pixels == blob.image(mask, variant).pixels;
+    CHECK(sameAsBlob);
+
+    // A road from the north: top texture from the centre to the middle of the top edge only
+    const Image& north = set.image(BLOB_N);
+    CHECK(north.at(size / 2, 0)[0] == 255 && north.at(size / 2, size / 2)[0] == 255);
+    CHECK(north.at(0, 0)[0] == 0 && north.at(size - 1, 0)[0] == 0 && north.at(size / 2, size - 1)[0] == 0 &&
+          north.at(0, size / 2)[0] == 0 && north.at(size - 1, size / 2)[0] == 0);
+
+    // Maps join side neighbours only, and every arrangement is seamless
+    Image square = renderMap(set, {"XX", "XX"});
+    Image topLeft(size, size, square.channels, square.depth);
+    for (int y = 0; y < size; ++y)
+        for (int x = 0; x < size; ++x)
+            topLeft.at(x, y)[0] = square.at(x, y)[0];
+    CHECK(topLeft.pixels == set.image(BLOB_E | BLOB_S, (int)(positionHash(0, 0) % 2)).pixels);
+    std::mt19937 rng(5);
+    std::vector<std::string> cells(14, std::string(18, '.'));
+    for (std::string& row : cells)
+        for (char& c : row)
+            c = (rng() % 2) ? 'X' : '.';
+    auto [border, interior] = mapSteps(renderMap(set, cells), size);
+    CHECK_MSG(border <= interior, "path border step " << border << " > interior step " << interior);
+    CHECK(renderPreview(set).width == 13 * size);
+
+    // The paths layout: the plain tile, then tile s at column s % 4, row 1 + s / 4
+    const LayoutBlock block = layoutBlock(set, Layout::Paths);
+    CHECK(block.columns == 4 && block.rows == 5 && block.cells.size() == 17);
+    CHECK(block.cells[0].id == BLOB_EMPTY && block.cells[0].column == 0 && block.cells[0].row == 0);
+    CHECK(block.cells[1 + 6].id == (BLOB_E | BLOB_S) && block.cells[1 + 6].column == 2 && block.cells[1 + 6].row == 2);
+    CHECK(throws<std::invalid_argument>([&] { layoutBlock(set, Layout::Blob); }));
+    CHECK(throws<std::invalid_argument>([&] { layoutBlock(blob, Layout::Paths); }));
+
+    // Engines: a Tiled edge set, Godot's "Match Sides", and GML that ignores diagonal neighbours
+    ExportInfo info;
+    info.image = "paths.png";
+    const std::string tsx = tiledTileset(set, Layout::Paths, info);
+    CHECK(tsx.find("type=\"edge\"") != std::string::npos && tsx.find("wangid=\"1,0,1,0,0,0,0,0\"") != std::string::npos);
+    const std::string tres = godotTileset(set, Layout::Paths, info);
+    CHECK(tres.find("terrain_set_0/mode = 2") != std::string::npos && tres.find("_corner") == std::string::npos);
+    CHECK(tres.find("2:2/0/terrains_peering_bit/right_side = 0\n2:2/0/terrains_peering_bit/bottom_side = 0") !=
+          std::string::npos);
+    const std::vector<int> lookup = scriptArray(gmlScript(set, Layout::Paths, "road", info), "static _lookup");
+    CHECK(lookup.size() == 256 && lookup[255] == lookup[85] && lookup[85] == 4 * 8 + 3 && lookup[2] == lookup[0] &&
+          lookup[0] == 8); // the sheet is 8 tiles wide with two variants
+    CHECK(sheetJson(set, Layout::Paths, info).find("\"kind\": \"path\"") != std::string::npos);
+    CHECK(throws<std::invalid_argument>([&] { godotScript(set, Layout::Paths, info); }));
+    options.kind = TileKind::Path;
+    options.variants = 1;
+    TileSet single = generateTileSet(white, black, options);
+    CHECK(gml1Script(single, Layout::Paths, "place_road").find("tile_add(") != std::string::npos);
+
+    // Several terrains: a block of 16 per terrain, over the plain lowest one
+    TileSetInputs inputs;
+    inputs.terrains = {black, solidImage(size, size, {128}), white};
+    TileSet layered = generateTileSet(inputs, options);
+    CHECK(layered.layered && layered.ids.size() == 33 && layoutBlock(layered, Layout::Paths).rows == 9);
+    auto [layeredBorder, layeredInterior] = mapSteps(renderMap(layered, randomGrid(15, 11, 3, 8)), size);
+    CHECK(layeredBorder <= layeredInterior);
+}
+
+
 void testRenderedMapIsSeamless() {
     const int size = 32;
     Image white = solidImage(size, size, {255}), black = solidImage(size, size, {0});
@@ -1501,6 +1588,7 @@ int main() {
         {"terrains and crossings", testTerrainsAndCrossings},
         {"padding", testPadding},
         {"scripts", testScripts},
+        {"paths", testPathTiles},
         {"image round trip", testImageRoundTrip},
         {"png formats", testPngFormats},
         {"convert image", testConvertImage},
