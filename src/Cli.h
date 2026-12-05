@@ -14,6 +14,8 @@
 #include <utility>
 #include <vector>
 
+#include "TileSet.h"
+
 namespace ct {
 
 namespace fs = std::filesystem;
@@ -35,6 +37,7 @@ struct CliOptions {
     fs::path settingsFile;
     fs::path writeSettings;
     std::optional<uint64_t> seed;
+    Layout layout = Layout::Dual;
     bool help = false;
     /** Settings given as options, in command-line order, applied after the settings file */
     std::vector<std::pair<std::string, std::string>> settings;

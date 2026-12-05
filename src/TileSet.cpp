@@ -101,11 +101,16 @@ constexpr Placement LEGACY_LAYOUT[] = {
 
 
 Image composeSheet(const TileArray& tiles, Layout layout) {
-    (void)layout;
-    const Image& first = tiles[0];
-    Image sheet(first.width * 5, first.height * 3, first.channels);
+    const int w = tiles[0].width, h = tiles[0].height;
+    if (layout == Layout::Dual) {
+        Image sheet(w * 4, h * 4, tiles[0].channels);
+        for (int mask = 0; mask < TILE_COUNT; ++mask)
+            sheet.blit(tiles[mask], (mask % 4) * w, (mask / 4) * h);
+        return sheet;
+    }
+    Image sheet(w * 5, h * 3, tiles[0].channels);
     for (const Placement& p : LEGACY_LAYOUT)
-        sheet.blit(tiles[p.mask], p.column * first.width, p.row * first.height);
+        sheet.blit(tiles[p.mask], p.column * w, p.row * h);
     return sheet;
 }
 

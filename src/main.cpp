@@ -85,7 +85,7 @@ int run(int argc, char* argv[]) {
 
     uint64_t seed = options.seed ? *options.seed : randomSeed();
     ct::TileArray tiles = ct::generateTiles(top, bottom, params, seed);
-    ct::savePng(ct::composeSheet(tiles, ct::Layout::Legacy), options.output);
+    ct::savePng(ct::composeSheet(tiles, options.layout), options.output);
     std::cout << "Wrote " << options.output.string() << " (seed " << seed << ")" << std::endl;
     return 0;
 }

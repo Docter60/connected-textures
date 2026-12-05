@@ -24,6 +24,9 @@ void printUsage(std::ostream& out) {
            "Options:\n"
            "  -s, --settings <path>    settings file (default: ./settings.txt if it exists)\n"
            "      --seed <n>           random seed; the same seed and settings give the same tiles\n"
+           "      --layout <dual|legacy>\n"
+           "                           dual: all 16 tiles in a 4x4 grid by corner mask (default)\n"
+           "                           legacy: the original 5x3 sheet (no diagonal tiles)\n"
            "      --write-settings <path>\n"
            "                           save the effective settings to a file\n"
            "  -h, --help               show this help\n"
@@ -92,6 +95,14 @@ CliOptions parseCommandLine(int argc, const char* const argv[]) {
             options.settingsFile = value();
         } else if (name == "write-settings") {
             options.writeSettings = value();
+        } else if (name == "layout") {
+            std::string text = value();
+            if (text == "dual")
+                options.layout = Layout::Dual;
+            else if (text == "legacy")
+                options.layout = Layout::Legacy;
+            else
+                throw UsageError("--layout must be \"dual\" or \"legacy\", not \"" + text + "\"");
         } else if (name == "seed") {
             std::string text = value();
             std::istringstream in(text);

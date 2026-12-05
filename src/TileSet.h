@@ -40,6 +40,13 @@ TileArray generateTiles(const Image& top, const Image& bottom, const GradientPar
  */
 enum class Layout {
     /**
+     * All 16 tiles in a 4x4 grid. The tile with corner mask m is at column m % 4, row m / 4,
+     * where m adds CORNER_TL = 1, CORNER_TR = 2, CORNER_BL = 4 and CORNER_BR = 8 for each corner
+     * that is top texture. This is the complete set for corner-based ("dual grid") autotiling.
+     */
+    Dual,
+
+    /**
      * The original 5x3 sheet: an island of top texture (3x3), its inner corners (2x2), and the
      * bottom texture. One slot is left empty; the two diagonal tiles are not included.
      */
