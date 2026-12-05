@@ -39,7 +39,11 @@ void parallelFor(int count, F&& fn) {
         }
     };
 
-    unsigned threadCount = std::clamp(std::thread::hardware_concurrency(), 1u, (unsigned)count);
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+    const unsigned threadCount = 1; // WebAssembly without threads: everything on this thread
+#else
+    const unsigned threadCount = std::clamp(std::thread::hardware_concurrency(), 1u, (unsigned)count);
+#endif
     std::vector<std::thread> threads;
     for (unsigned i = 1; i < threadCount; ++i)
         threads.emplace_back(worker);

@@ -83,6 +83,25 @@ target_link_libraries(ct PRIVATE ct_core)
 
 set(CT_WARNING_TARGETS ct_core ct)
 
+# The web version (WebAssembly), built with Emscripten:
+#   emcmake cmake -B build-web && cmake --build build-web
+# then serve build-web/web (for example python3 -m http.server -d build-web/web) and open it
+if(EMSCRIPTEN)
+    add_executable(ct_web web/web.cpp)
+    target_link_libraries(ct_web PRIVATE ct_core)
+    target_compile_options(ct_web PRIVATE -Wall -Wextra -Wpedantic)
+    set_target_properties(ct_web PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/web)
+    target_link_options(ct_web PRIVATE
+        -sMODULARIZE=1 -sEXPORT_NAME=createConnectedTextures -sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=1048576
+        -sEXPORTED_FUNCTIONS=_malloc,_free -sEXPORTED_RUNTIME_METHODS=UTF8ToString,stringToNewUTF8,HEAPU8,HEAPU32
+        -sENVIRONMENT=web,worker -fexceptions)
+    target_compile_options(ct_core PRIVATE -fexceptions)
+    target_compile_options(ct_web PRIVATE -fexceptions)
+    configure_file(web/index.html ${CMAKE_CURRENT_BINARY_DIR}/web/index.html COPYONLY)
+    configure_file(web/app.js ${CMAKE_CURRENT_BINARY_DIR}/web/app.js COPYONLY)
+    return()
+endif()
+
 # The C API, as a shared library for other languages and engines
 if(CT_BUILD_SHARED)
     add_library(connected_textures SHARED src/CApi.cpp src/connected_textures.h)
@@ -162,6 +181,10 @@ if(BUILD_TESTING)
         target_compile_options(ct_tests PRIVATE -Wall -Wextra -Wpedantic)
     endif()
     add_test(NAME unit_tests COMMAND ct_tests)
+    # The web version's functions, built natively (the WebAssembly build needs Emscripten)
+    add_executable(ct_web_test test/web_test.cpp web/web.cpp)
+    target_link_libraries(ct_web_test PRIVATE ct_core)
+    add_test(NAME web_functions COMMAND ct_web_test)
 
     # The C API from C, and the Python bindings on top of it
     if(CT_BUILD_SHARED)

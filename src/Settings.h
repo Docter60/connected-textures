@@ -87,6 +87,15 @@ void applySetting(Settings& settings, const std::string& key, const std::string&
 
 
 /**
+ * Applies the text of a settings file on top of settings (see loadSettingsFile)
+ *
+ * @param source names the text in error messages
+ * @throws std::runtime_error for an invalid line
+ */
+void applySettingsText(Settings& settings, const std::string& text, const std::string& source);
+
+
+/**
  * Applies a settings file on top of settings. Lines look like "key = value"; text after '#'
  * and lines without '=' are ignored, so files written for the original program still load.
  *

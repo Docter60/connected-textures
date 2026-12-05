@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Connected Textures</title>
+<style>
+  :root { color-scheme: light dark; --line: #8884; --accent: #3b82f6; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.4 system-ui, sans-serif; display: grid; grid-template-columns: 340px 1fr; min-height: 100vh; }
+  aside { padding: 16px; border-right: 1px solid var(--line); overflow-y: auto; max-height: 100vh; position: sticky; top: 0; }
+  main { padding: 16px; overflow: auto; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; opacity: .7; margin: 20px 0 8px; }
+  p.note { margin: 0 0 12px; opacity: .75; }
+  label { display: block; margin: 8px 0 2px; }
+  input, select, textarea, button { font: inherit; }
+  input[type=number], input[type=text], select, textarea { width: 100%; padding: 4px 6px; }
+  textarea { height: 110px; font-family: ui-monospace, monospace; font-size: 12px; }
+  button { padding: 5px 10px; cursor: pointer; }
+  button.primary { background: var(--accent); color: white; border: 0; border-radius: 4px; padding: 7px 14px; }
+  .row { display: flex; gap: 6px; align-items: center; }
+  .row > * { flex: 1; }
+  .row > button, .row > .fixed { flex: none; }
+  ol#terrains { padding-left: 22px; margin: 0; }
+  ol#terrains li { margin-bottom: 8px; }
+  ol#terrains img, ol#terrains .clear { width: 32px; height: 32px; image-rendering: pixelated; border: 1px solid var(--line); flex: none;
+    background: repeating-conic-gradient(#8885 0 25%, transparent 0 50%) 0 0 / 8px 8px; }
+  #status { margin: 12px 0; min-height: 1.4em; white-space: pre-wrap; }
+  #status.error { color: #dc2626; }
+  #status.warning { color: #d97706; }
+  figure { margin: 0 0 24px; }
+  figcaption { margin-bottom: 6px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  figcaption strong { margin-right: auto; }
+  canvas { image-rendering: pixelated; border: 1px solid var(--line); max-width: none;
+    background: repeating-conic-gradient(#8883 0 25%, transparent 0 50%) 0 0 / 16px 16px; }
+  .downloads { display: flex; flex-wrap: wrap; gap: 6px; }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<aside>
+  <h1>Connected Textures</h1>
+  <p class="note">Makes seamless connected tile sheets from your textures. Everything runs in this page; no image leaves your computer.</p>
+
+  <h2>Terrains, lowest first</h2>
+  <ol id="terrains"></ol>
+  <div class="row">
+    <label class="fixed"><input type="file" id="addFiles" accept="image/*" multiple hidden><button type="button" id="addButton">Add textures…</button></label>
+    <button type="button" id="addClear" title="A terrain with nothing in it, for tiles drawn over another layer">Add transparent</button>
+  </div>
+
+  <h2>Tile set</h2>
+  <label for="layout">Layout</label>
+  <select id="layout">
+    <option value="dual">dual grid (corners, 16 tiles a terrain pair)</option>
+    <option value="blob">blob (47 tiles)</option>
+    <option value="paths">paths and rivers</option>
+    <option value="gamemaker">GameMaker 2 auto tile (47)</option>
+    <option value="gamemaker16">GameMaker 2 auto tile (16)</option>
+    <option value="rpgmaker">RPG Maker MV/MZ autotile</option>
+    <option value="rpgmaker-xp">RPG Maker XP autotile</option>
+    <option value="legacy">legacy</option>
+  </select>
+  <div class="row">
+    <div><label for="variants">Variants</label><input type="number" id="variants" min="1" max="16" value="1"></div>
+    <div><label for="seed">Seed</label><input type="number" id="seed" min="0" step="1" value="1"></div>
+    <button type="button" id="reseed" title="A new random seed" style="align-self:flex-end">🎲</button>
+  </div>
+  <label><input type="checkbox" id="isometric"> Isometric (diamond) tiles</label>
+  <label for="settings">Settings (as in a settings file)</label>
+  <textarea id="settings" spellcheck="false" placeholder="blend = 0.15
+curve = wave
+roughness = 0.3
+edge-width = 0.05
+edge-color = #3a2a1a
+patches = 2
+frames = 4"></textarea>
+  <label><input type="checkbox" id="auto" checked> Update as I change things</label>
+  <p><button type="button" class="primary" id="generate">Generate</button></p>
+  <div id="status"></div>
+
+  <h2>Engine files</h2>
+  <label for="name">File name</label>
+  <input type="text" id="name" value="terrain">
+  <div class="downloads" id="exports"></div>
+</aside>
+<main>
+  <figure>
+    <figcaption><strong>Tile sheet</strong>
+      <label class="fixed">Zoom <select id="zoom"><option>1</option><option selected>2</option><option>3</option><option>4</option></select></label>
+      <button type="button" id="saveSheet" disabled>Save PNG</button>
+      <button type="button" id="saveMask" disabled title="Blend weights per terrain, for the runtime shaders">Save mask</button>
+    </figcaption>
+    <canvas id="sheet" width="0" height="0"></canvas>
+  </figure>
+  <figure>
+    <figcaption><strong>Preview</strong><button type="button" id="savePreview" disabled>Save PNG</button></figcaption>
+    <canvas id="preview" width="0" height="0"></canvas>
+  </figure>
+</main>
+<script src="ct_web.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

@@ -253,10 +253,8 @@ void applySetting(Settings& settings, const std::string& key, const std::string&
 }
 
 
-void loadSettingsFile(Settings& settings, const fs::path& path) {
-    std::ifstream in(path);
-    if (!in)
-        throw std::runtime_error("Could not read settings file " + path.string());
+void applySettingsText(Settings& settings, const std::string& text, const std::string& source) {
+    std::istringstream in(text);
     std::string line;
     int lineNumber = 0;
     while (std::getline(in, line)) {
@@ -274,9 +272,19 @@ void loadSettingsFile(Settings& settings, const fs::path& path) {
         try {
             applySetting(settings, trim(line.substr(0, equals)), line.substr(equals + 1));
         } catch (const std::invalid_argument& e) {
-            throw std::runtime_error(path.string() + ":" + std::to_string(lineNumber) + ": " + e.what());
+            throw std::runtime_error(source + ":" + std::to_string(lineNumber) + ": " + e.what());
         }
     }
+}
+
+
+void loadSettingsFile(Settings& settings, const fs::path& path) {
+    std::ifstream in(path);
+    if (!in)
+        throw std::runtime_error("Could not read settings file " + path.string());
+    std::ostringstream text;
+    text << in.rdbuf();
+    applySettingsText(settings, text.str(), path.string());
 }
 
 
