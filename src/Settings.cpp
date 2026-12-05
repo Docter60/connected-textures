@@ -1,0 +1,209 @@
+/**
+ * @file Settings.cpp
+ *
+ * Settings implementation file
+ */
+#include "Settings.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <fstream>
+#include <sstream>
+#include <stdexcept>
+
+namespace ct {
+
+namespace {
+
+std::string trim(const std::string& text) {
+    size_t begin = 0, end = text.size();
+    while (begin < end && std::isspace((unsigned char)text[begin]))
+        ++begin;
+    while (end > begin && std::isspace((unsigned char)text[end - 1]))
+        --end;
+    return text.substr(begin, end - begin);
+}
+
+
+std::string lower(std::string text) {
+    std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+    return text;
+}
+
+
+template <typename T>
+T parseNumber(const std::string& key, const std::string& text) {
+    std::istringstream in(text);
+    T value;
+    if (!(in >> value) || !(in >> std::ws).eof())
+        throw std::invalid_argument(key + ": \"" + text + "\" is not a valid number");
+    return value;
+}
+
+
+/** Parses "0.25" as a fraction or "32px" as pixels; bare numbers are pixels if pixelsByDefault */
+Length parseLength(const std::string& key, const std::string& text, bool pixelsByDefault) {
+    std::string t = lower(trim(text));
+    bool pixels = pixelsByDefault;
+    if (t.size() > 2 && t.compare(t.size() - 2, 2, "px") == 0) {
+        pixels = true;
+        t = trim(t.substr(0, t.size() - 2));
+    }
+    return {parseNumber<double>(key, t), pixels};
+}
+
+
+std::string formatNumber(double value) {
+    std::ostringstream out;
+    out << value;
+    return out.str();
+}
+
+
+std::string formatLength(const Length& length) {
+    return formatNumber(length.value) + (length.pixels ? "px" : "");
+}
+
+} // namespace
+
+
+bool isSettingKey(const std::string& key) {
+    static const char* keys[] = {"seam", "blend", "roughness", "samples", "curve", "waves", "diagonals",
+                                 "seamHeight", "steepness", "variance", "sampleCount"};
+    return std::find(std::begin(keys), std::end(keys), key) != std::end(keys);
+}
+
+
+void applySetting(Settings& settings, const std::string& key, const std::string& rawValue) {
+    const std::string value = trim(rawValue);
+    if (key == "seam") {
+        settings.seam = parseLength(key, value, false);
+    } else if (key == "seamHeight") {
+        settings.seam = parseLength(key, value, true);
+    } else if (key == "blend") {
+        settings.blend = parseLength(key, value, false);
+    } else if (key == "steepness") {
+        settings.blend = parseLength(key, value, true);
+    } else if (key == "roughness") {
+        settings.roughness = parseNumber<double>(key, value);
+        settings.roughnessIsLegacyVariance = false;
+    } else if (key == "variance") {
+        settings.roughness = parseNumber<double>(key, value);
+        settings.roughnessIsLegacyVariance = true;
+    } else if (key == "samples" || key == "sampleCount") {
+        settings.samples = parseNumber<int>(key, value);
+    } else if (key == "curve") {
+        std::string v = lower(value);
+        if (v == "walk")
+            settings.curve = CurveStyle::Walk;
+        else if (v == "wave")
+            settings.curve = CurveStyle::Wave;
+        else
+            throw std::invalid_argument("curve must be \"walk\" or \"wave\", not \"" + value + "\"");
+    } else if (key == "waves") {
+        settings.waves = parseNumber<int>(key, value);
+    } else if (key == "diagonals") {
+        std::string v = lower(value);
+        if (v == "top")
+            settings.diagonals = DiagonalConnect::Top;
+        else if (v == "bottom")
+            settings.diagonals = DiagonalConnect::Bottom;
+        else
+            throw std::invalid_argument("diagonals must be \"top\" or \"bottom\", not \"" + value + "\"");
+    } else {
+        throw std::invalid_argument("Unknown setting \"" + key + "\"");
+    }
+}
+
+
+void loadSettingsFile(Settings& settings, const fs::path& path) {
+    std::ifstream in(path);
+    if (!in)
+        throw std::runtime_error("Could not read settings file " + path.string());
+    std::string line;
+    int lineNumber = 0;
+    while (std::getline(in, line)) {
+        ++lineNumber;
+        size_t comment = line.find('#');
+        if (comment != std::string::npos)
+            line.erase(comment);
+        size_t equals = line.find('=');
+        if (equals == std::string::npos)
+            continue;
+        try {
+            applySetting(settings, trim(line.substr(0, equals)), line.substr(equals + 1));
+        } catch (const std::invalid_argument& e) {
+            throw std::runtime_error(path.string() + ":" + std::to_string(lineNumber) + ": " + e.what());
+        }
+    }
+}
+
+
+void writeSettingsFile(const Settings& settings, const fs::path& path) {
+    std::ofstream out(path);
+    if (!out)
+        throw std::runtime_error("Could not write settings file " + path.string());
+    out << "# Connected textures settings. Lines are \"key = value\"; text after # is ignored.\n"
+           "# Lengths are fractions of the tile size (0.5 = half a tile); add \"px\" for pixels.\n"
+           "\n"
+           "# Where seams cross tile edges, measured from the top-texture corner\n"
+           "seam = " << formatLength(settings.seam) << "\n"
+           "\n"
+           "# Distance from the seam at which blending reaches the pure texture\n"
+           "blend = " << formatLength(settings.blend) << "\n"
+           "\n";
+    if (settings.roughnessIsLegacyVariance) {
+        out << "# Seam wobble, as the original program's per-sample step (in pixels, times 2)\n"
+               "variance = " << formatNumber(settings.roughness) << "\n";
+    } else {
+        out << "# Typical distance the seam wanders from a smooth line, as a fraction of the tile\n"
+               "roughness = " << formatNumber(settings.roughness) << "\n";
+    }
+    out << "\n"
+           "# Seam shape: walk (jagged random walk) or wave (smooth summed sine waves)\n"
+           "curve = " << (settings.curve == CurveStyle::Walk ? "walk" : "wave") << "\n"
+           "\n"
+           "# Number of sine waves for curve = wave\n"
+           "waves = " << settings.waves << "\n"
+           "\n"
+           "# Seam samples across one tile; 0 uses one per pixel\n"
+           "samples = " << settings.samples << "\n"
+           "\n"
+           "# Which texture stays connected through the two diagonal tiles: top or bottom\n"
+           "diagonals = " << (settings.diagonals == DiagonalConnect::Top ? "top" : "bottom") << "\n";
+    if (!out)
+        throw std::runtime_error("Could not write settings file " + path.string());
+}
+
+
+GradientParams resolveSettings(const Settings& settings, int width, int height, std::vector<std::string>& warnings) {
+    const int tileSize = std::min(width, height);
+    if (settings.seam.pixels && !(settings.seam.value > 0.0 && settings.seam.value < tileSize)) {
+        throw std::invalid_argument("seam (" + formatLength(settings.seam) + ") must be between 0 and the tile size (" +
+                                    std::to_string(tileSize) + "px)");
+    }
+
+    GradientParams params;
+    params.width = width;
+    params.height = height;
+    params.seam = settings.seam.fraction(tileSize);
+    params.blend = settings.blend.fraction(tileSize);
+    params.samples = settings.samples;
+    params.style = settings.curve;
+    params.waves = settings.waves;
+    params.diagonals = settings.diagonals;
+    if (settings.roughnessIsLegacyVariance) {
+        // The original walk moved 0.5 * variance pixels per sample
+        int samples = settings.samples > 0 ? settings.samples : std::max(width, height) + 1;
+        params.roughness = 0.5 * settings.roughness * std::sqrt(std::max(samples - 1, 1) / 6.0) / tileSize;
+    } else {
+        params.roughness = settings.roughness;
+    }
+
+    std::vector<std::string> adjusted = validateParams(params);
+    warnings.insert(warnings.end(), adjusted.begin(), adjusted.end());
+    return params;
+}
+
+} // namespace ct

@@ -1,0 +1,58 @@
+/**
+ * @file Cli.h
+ *
+ * Command-line parsing
+ */
+#pragma once
+
+#include <cstdint>
+#include <filesystem>
+#include <optional>
+#include <ostream>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace ct {
+
+namespace fs = std::filesystem;
+
+
+/**
+ * Thrown for invalid command lines; main reports it with usage text and exit code 2
+ */
+class UsageError : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
+
+
+struct CliOptions {
+    fs::path top;
+    fs::path bottom;
+    fs::path output;
+    fs::path settingsFile;
+    fs::path writeSettings;
+    std::optional<uint64_t> seed;
+    bool help = false;
+    /** Settings given as options, in command-line order, applied after the settings file */
+    std::vector<std::pair<std::string, std::string>> settings;
+};
+
+
+/**
+ * Parses the command line. Options take their value as the next argument or after '='
+ * (--seam=0.4). Any settings key can be given as a long option (--seam 0.4).
+ *
+ * @throws UsageError if the command line is invalid
+ */
+CliOptions parseCommandLine(int argc, const char* const argv[]);
+
+
+/**
+ * Prints usage text
+ */
+void printUsage(std::ostream& out);
+
+} // namespace ct

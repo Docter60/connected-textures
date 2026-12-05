@@ -1,0 +1,111 @@
+/**
+ * @file Cli.cpp
+ *
+ * Cli implementation file
+ */
+#include "Cli.h"
+
+#include <sstream>
+
+#include "Settings.h"
+
+namespace ct {
+
+void printUsage(std::ostream& out) {
+    out << "Usage: ct -t <top-image> -b <bottom-image> -o <output.png> [options]\n"
+           "\n"
+           "Generates connected tiles that blend a top texture into a bottom texture.\n"
+           "\n"
+           "Required:\n"
+           "  -t, --top <path>         top texture (inside the connected area)\n"
+           "  -b, --bottom <path>      bottom texture (outside it); same size as the top\n"
+           "  -o, --output <path>      PNG file to write the tile sheet to\n"
+           "\n"
+           "Options:\n"
+           "  -s, --settings <path>    settings file (default: ./settings.txt if it exists)\n"
+           "      --seed <n>           random seed; the same seed and settings give the same tiles\n"
+           "      --write-settings <path>\n"
+           "                           save the effective settings to a file\n"
+           "  -h, --help               show this help\n"
+           "\n"
+           "Settings (also allowed in the settings file; lengths are fractions of the tile,\n"
+           "or pixels with a px suffix):\n"
+           "      --seam <length>      where seams cross tile edges (default 0.5)\n"
+           "      --blend <length>     how far blending reaches from the seam (default 0.08)\n"
+           "      --roughness <n>      how far the seam wanders (default 0.09)\n"
+           "      --curve <walk|wave>  jagged random walk or smooth waves (default walk)\n"
+           "      --waves <n>          number of waves for --curve wave (default 4)\n"
+           "      --samples <n>        seam samples across a tile; 0 = one per pixel (default 0)\n"
+           "      --diagonals <top|bottom>\n"
+           "                           texture that stays connected in diagonal tiles (default top)\n";
+}
+
+
+CliOptions parseCommandLine(int argc, const char* const argv[]) {
+    CliOptions options;
+
+    for (int i = 1; i < argc; ++i) {
+        std::string arg = argv[i];
+        std::string name;
+        std::optional<std::string> inlineValue;
+
+        if (arg.size() > 2 && arg.compare(0, 2, "--") == 0) {
+            name = arg.substr(2);
+            size_t equals = name.find('=');
+            if (equals != std::string::npos) {
+                inlineValue = name.substr(equals + 1);
+                name.erase(equals);
+            }
+        } else if (arg.size() == 2 && arg[0] == '-') {
+            switch (arg[1]) {
+            case 't': name = "top"; break;
+            case 'b': name = "bottom"; break;
+            case 'o': name = "output"; break;
+            case 's': name = "settings"; break;
+            case 'h': name = "help"; break;
+            default: throw UsageError("Unknown option " + arg);
+            }
+        } else {
+            throw UsageError("Unexpected argument \"" + arg + "\"");
+        }
+
+        if (name == "help") {
+            options.help = true;
+            continue;
+        }
+
+        auto value = [&]() -> std::string {
+            if (inlineValue)
+                return *inlineValue;
+            if (i + 1 >= argc)
+                throw UsageError("Option " + arg + " needs a value");
+            return argv[++i];
+        };
+
+        if (name == "top") {
+            options.top = value();
+        } else if (name == "bottom") {
+            options.bottom = value();
+        } else if (name == "output") {
+            options.output = value();
+        } else if (name == "settings") {
+            options.settingsFile = value();
+        } else if (name == "write-settings") {
+            options.writeSettings = value();
+        } else if (name == "seed") {
+            std::string text = value();
+            std::istringstream in(text);
+            uint64_t seed;
+            if (text.empty() || text[0] == '-' || !(in >> seed) || !(in >> std::ws).eof())
+                throw UsageError("--seed needs a non-negative whole number, not \"" + text + "\"");
+            options.seed = seed;
+        } else if (isSettingKey(name)) {
+            options.settings.emplace_back(name, value());
+        } else {
+            throw UsageError("Unknown option " + arg);
+        }
+    }
+    return options;
+}
+
+} // namespace ct

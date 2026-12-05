@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <sstream>
 #include <stdexcept>
 
 namespace ct {
@@ -320,8 +321,11 @@ std::vector<std::string> validateParams(GradientParams& params) {
     if (maxBlend <= 0.0)
         throw std::invalid_argument("seam is too close to the tile edge for this tile size");
     if (params.blend > maxBlend) {
-        warnings.push_back("blend " + std::to_string(params.blend) + " is too wide for seam " +
-                           std::to_string(params.seam) + "; using " + std::to_string(maxBlend));
+        std::ostringstream message;
+        message.precision(3);
+        message << "blend " << params.blend << " is too wide for seam " << params.seam << " (the blend must fit "
+                << "between the seam and the tile corners); using " << maxBlend;
+        warnings.push_back(message.str());
         params.blend = maxBlend;
     }
     return warnings;

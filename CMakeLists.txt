@@ -25,17 +25,16 @@ target_compile_options(stb PRIVATE $<IF:$<C_COMPILER_ID:MSVC>,/W0,-w>)
 
 # Everything except main(), shared by the executable and the tests
 add_library(ct_core STATIC
+    src/Cli.cpp
     src/Image.cpp
+    src/Settings.cpp
     src/TileGradient.cpp
     src/TileSet.cpp
 )
 target_include_directories(ct_core PUBLIC src)
 target_link_libraries(ct_core PUBLIC stb Threads::Threads)
 
-add_executable(ct
-    src/main.cpp
-    src/dr_opt.cpp
-)
+add_executable(ct src/main.cpp)
 target_link_libraries(ct PRIVATE ct_core)
 
 foreach(target ct_core ct)

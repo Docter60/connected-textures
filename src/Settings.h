@@ -1,0 +1,87 @@
+/**
+ * @file Settings.h
+ *
+ * Generation settings: defaults, settings files and conversion to gradient parameters
+ */
+#pragma once
+
+#include <filesystem>
+#include <string>
+#include <vector>
+
+#include "TileGradient.h"
+
+namespace ct {
+
+namespace fs = std::filesystem;
+
+
+/**
+ * A length given either as a fraction of the tile size or, with a "px" suffix, in pixels
+ */
+struct Length {
+    double value = 0.0;
+    bool pixels = false;
+
+    /** Converts to a fraction of a tile whose smaller side is tileSize pixels */
+    double fraction(int tileSize) const { return pixels ? value / tileSize : value; }
+};
+
+
+/**
+ * Everything that controls how tiles look. Settings files and command-line options both set
+ * these by key; see applySetting for the keys.
+ */
+struct Settings {
+    Length seam{0.5, false};
+    Length blend{0.08, false};
+    double roughness = 0.09;
+    /** Set when roughness came from the original "variance" key, which depends on samples */
+    bool roughnessIsLegacyVariance = false;
+    int samples = 0;
+    CurveStyle curve = CurveStyle::Walk;
+    int waves = 4;
+    DiagonalConnect diagonals = DiagonalConnect::Top;
+};
+
+
+/**
+ * Whether key names a setting (including the original keys kept for compatibility)
+ */
+bool isSettingKey(const std::string& key);
+
+
+/**
+ * Sets one setting from text
+ *
+ * @throws std::invalid_argument for an unknown key or a value that does not parse
+ */
+void applySetting(Settings& settings, const std::string& key, const std::string& value);
+
+
+/**
+ * Applies a settings file on top of settings. Lines look like "key = value"; text after '#'
+ * and lines without '=' are ignored, so files written for the original program still load.
+ *
+ * @throws std::runtime_error if the file cannot be read or has an invalid line
+ */
+void loadSettingsFile(Settings& settings, const fs::path& path);
+
+
+/**
+ * Writes settings to a file, with comments describing each key
+ *
+ * @throws std::runtime_error if the file cannot be written
+ */
+void writeSettingsFile(const Settings& settings, const fs::path& path);
+
+
+/**
+ * Converts settings to gradient parameters for a tile size and validates them
+ *
+ * @param warnings receives a message for each value that had to be adjusted
+ * @throws std::invalid_argument if the settings cannot produce a valid tile set
+ */
+GradientParams resolveSettings(const Settings& settings, int width, int height, std::vector<std::string>& warnings);
+
+} // namespace ct
