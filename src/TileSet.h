@@ -138,6 +138,11 @@ struct TileSetOptions {
      * gradient's reach and cliff to fit them.
      */
     Decoration decoration;
+    /**
+     * Corner tiles: how strongly seams follow the low parts (cracks, gaps) of the textures on
+     * both sides, from 0 (random) to 1, so stones and tufts are left whole. Uses the height maps.
+     */
+    double follow = 0.0;
 };
 
 

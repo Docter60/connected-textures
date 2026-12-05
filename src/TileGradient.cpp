@@ -417,7 +417,7 @@ double edgeMargin(const GradientParams& params) {
  * With a cliff, the quiet band near crossings also covers the wall height, and the curve keeps
  * the wall height farther from the bottom edge, so walls never reach a tile border either.
  */
-void perturbCurve(Curve& curve, const GradientParams& params, std::mt19937_64& rng) {
+void perturbCurve(Curve& curve, const GradientParams& params, std::mt19937_64& rng, const SeamGuide* guide) {
     const double margin = edgeMargin(params);
     const double quiet = margin + params.cliff;
     const double ramp = std::max(margin, 0.15);
@@ -435,9 +435,11 @@ void perturbCurve(Curve& curve, const GradientParams& params, std::mt19937_64& r
     }
 
     // Fade the noise out near the crossed edges
+    std::vector<double> fade(n);
     for (int i = 0; i < n; ++i) {
         double t = (double)i / (n - 1);
-        curve.offsets[i] *= smoothstep(quiet, quiet + ramp, curve.edgeDistance(t));
+        fade[i] = smoothstep(quiet, quiet + ramp, curve.edgeDistance(t));
+        curve.offsets[i] *= fade[i];
     }
 
     // Canonical samples of non-circular arcs
@@ -454,14 +456,10 @@ void perturbCurve(Curve& curve, const GradientParams& params, std::mt19937_64& r
         }
     }
 
-    // Scale the noise down if it would bring the curve within `margin` of any tile edge (and
-    // within the cliff height of the bottom edge)
+    // The allowed range of each sample's offset: the curve keeps `margin` from every tile edge
+    // (and the cliff height from the bottom edge)
     const double bottomLimit = 1.0 - margin - params.cliff;
-    double scale = 1.0;
-    for (int i = 0; i < n; ++i) {
-        double offset = curve.offsets[i];
-        if (offset == 0.0)
-            continue;
+    auto offsetRange = [&](int i, double& lowOffset, double& highOffset) {
         double low, high, base; // allowed range of the radius (arc) or coordinate (line)
         if (curve.isArc) {
             double c, s;
@@ -495,7 +493,81 @@ void perturbCurve(Curve& curve, const GradientParams& params, std::mt19937_64& r
             low = margin;
             high = curve.horizontal && params.cliff > 0.0 ? bottomLimit : 1.0 - margin;
         }
-        double limit = offset > 0.0 ? (high - base) / offset : (low - base) / offset;
+        lowOffset = low - base;
+        highOffset = high - base;
+    };
+    // The tile-space point of sample i moved by `offset`
+    auto pointAt = [&](int i, double offset) {
+        const double t = (double)i / (n - 1);
+        if (!curve.isArc) {
+            const double value = curve.lineBase(t) + offset;
+            return curve.horizontal ? Vec2{t, value} : Vec2{value, t};
+        }
+        if (circle) {
+            const double angle = t * HALF_PI;
+            return curve.arcPoint(std::cos(angle), std::sin(angle), curve.p + offset);
+        }
+        return curve.arcPoint(bases[i].x / curve.radii[i], bases[i].y / curve.radii[i], curve.radii[i] + offset);
+    };
+
+    // Guided seams: the offsets that best trade the guide's cost against staying near the random
+    // offsets and moving smoothly, found by dynamic programming over a pixel grid of offsets.
+    // The offsets stay inside the fade envelope, so crossings are untouched.
+    if (guide && guide->strength > 0.0 && !guide->cost.empty()) {
+        const double step = 1.0 / std::max(params.width, params.height);
+        const double range = std::clamp(3.0 * rms, 4.0 * step, 0.5);
+        const int half = std::min((int)std::ceil(range / step), 60), k = 2 * half + 1;
+        const int maxMove = 2; // grid steps between neighbouring samples (about one pixel apart)
+        const double data = guide->strength, prior = 4.0 * (1.0 - guide->strength), smooth = 0.05;
+        const double inf = std::numeric_limits<double>::infinity();
+        std::vector<double> total((size_t)k, inf), next((size_t)k);
+        std::vector<int> from((size_t)n * k, 0);
+        for (int i = 0; i < n; ++i) {
+            double lo, hi;
+            offsetRange(i, lo, hi);
+            const double envelope = fade[i] * range;
+            for (int j = 0; j < k; ++j) {
+                const double o = (j - half) * step;
+                double cost = inf;
+                if (std::abs(o) <= envelope + 1e-12 && o >= lo && o <= hi) {
+                    const Vec2 p = pointAt(i, o);
+                    const double pull = (o - curve.offsets[i]) / range;
+                    cost = data * guide->at(p.x, p.y) + prior * pull * pull;
+                }
+                if (i == 0) {
+                    next[j] = cost;
+                    continue;
+                }
+                double best = inf;
+                int bestFrom = j;
+                for (int m = std::max(0, j - maxMove); m <= std::min(k - 1, j + maxMove); ++m) {
+                    const double c = total[m] + smooth * std::abs(m - j);
+                    if (c < best) {
+                        best = c;
+                        bestFrom = m;
+                    }
+                }
+                next[j] = best + cost;
+                from[(size_t)i * k + j] = bestFrom;
+            }
+            total.swap(next);
+        }
+        int j = half; // the last sample is at a crossing or in the middle of a corner: offset 0
+        for (int i = n - 1; i >= 0; --i) {
+            curve.offsets[i] = (j - half) * step;
+            j = from[(size_t)i * k + j];
+        }
+    }
+
+    // Scale the noise down if it would leave the allowed range anywhere
+    double scale = 1.0;
+    for (int i = 0; i < n; ++i) {
+        const double offset = curve.offsets[i];
+        if (offset == 0.0)
+            continue;
+        double lowOffset, highOffset;
+        offsetRange(i, lowOffset, highOffset);
+        const double limit = offset > 0.0 ? highOffset / offset : lowOffset / offset;
         scale = std::min(scale, std::max(0.0, limit));
     }
 
@@ -507,16 +579,9 @@ void perturbCurve(Curve& curve, const GradientParams& params, std::mt19937_64& r
         curve.offsets[i] *= scale;
         curve.minOffset = std::min(curve.minOffset, curve.offsets[i]);
         curve.maxOffset = std::max(curve.maxOffset, curve.offsets[i]);
-        double t = (double)i / (n - 1);
-        if (!curve.isArc) {
-            double value = curve.lineBase(t) + curve.offsets[i];
-            curve.points[i] = curve.horizontal ? Vec2{t, value} : Vec2{value, t};
-        } else if (circle) {
-            double angle = t * HALF_PI;
-            curve.points[i] = curve.arcPoint(std::cos(angle), std::sin(angle), curve.p + curve.offsets[i]);
-        } else {
-            double radius = curve.radii[i] + curve.offsets[i];
-            curve.points[i] = curve.arcPoint(bases[i].x / curve.radii[i], bases[i].y / curve.radii[i], radius);
+        curve.points[i] = pointAt(i, curve.offsets[i]);
+        if (curve.isArc && !circle) {
+            const double radius = curve.radii[i] + curve.offsets[i];
             curve.minRadius = std::min(curve.minRadius, radius);
             curve.maxRadius = std::max(curve.maxRadius, radius);
         }
@@ -715,7 +780,8 @@ Gradient generateGradient(unsigned mask, const GradientParams& params, std::mt19
 }
 
 
-Gradient generateGradient(const TileSpec& spec, const GradientParams& params, std::mt19937_64& rng) {
+Gradient generateGradient(const TileSpec& spec, const GradientParams& params, std::mt19937_64& rng,
+                          const SeamGuide* guide) {
     const int w = params.width, h = params.height;
     Gradient g;
     g.width = w;
@@ -731,7 +797,7 @@ Gradient generateGradient(const TileSpec& spec, const GradientParams& params, st
         return g;
     }
     for (Curve& c : shape.curves)
-        perturbCurve(c, params, rng);
+        perturbCurve(c, params, rng, guide);
 
     // Distance to the nearest seam, capped at the blend distance
     std::vector<Segment> segments;

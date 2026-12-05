@@ -113,7 +113,7 @@ bool isSettingKey(const std::string& key) {
     static const char* keys[] = {"seam", "blend", "roughness", "samples", "curve", "waves", "scale", "octaves",
                                  "diagonals", "colorspace", "height", "dither", "crossings", "crossing-spread",
                                  "frames", "tide", "framerate", "flow", "padding", "edge-width", "edge-offset",
-                                 "edge-softness", "edge-color", "shade-width", "shade", "cliff", "cliff-shade",
+                                 "edge-softness", "edge-color", "shade-width", "shade", "cliff", "cliff-shade", "follow",
                                  "seamHeight", "steepness", "variance", "sampleCount"};
     return std::find(std::begin(keys), std::end(keys), key) != std::end(keys);
 }
@@ -215,11 +215,14 @@ void applySetting(Settings& settings, const std::string& key, const std::string&
         (key == "edge-width" ? settings.edgeWidth : key == "shade-width" ? settings.shadeWidth : settings.cliff) = length;
     } else if (key == "edge-offset") {
         settings.edgeOffset = parseLength(key, value, false);
-    } else if (key == "edge-softness" || key == "shade" || key == "cliff-shade") {
+    } else if (key == "edge-softness" || key == "shade" || key == "cliff-shade" || key == "follow") {
         double amount = parseNumber<double>(key, value);
         if (!(amount >= 0.0 && amount <= 1.0))
             throw std::invalid_argument(key + " must be between 0 and 1");
-        (key == "edge-softness" ? settings.edgeSoftness : key == "shade" ? settings.shade : settings.cliffShade) = amount;
+        (key == "edge-softness" ? settings.edgeSoftness
+         : key == "shade"       ? settings.shade
+         : key == "follow"      ? settings.follow
+                                : settings.cliffShade) = amount;
     } else if (key == "edge-color") {
         settings.edgeColor = parseColor(key, value);
     } else if (key == "flow") {
@@ -355,7 +358,10 @@ void writeSettingsFile(const Settings& settings, const fs::path& path) {
            "\n"
            "# Cliff walls below raised terrain: their height (0 = none) and how dark their foot is (0-1)\n"
            "cliff = " << formatLength(settings.cliff) << "\n"
-           "cliff-shade = " << formatNumber(settings.cliffShade) << "\n";
+           "cliff-shade = " << formatNumber(settings.cliffShade) << "\n"
+           "\n"
+           "# How strongly seams follow the low parts (cracks, gaps) of the textures, 0-1 (corner tiles)\n"
+           "follow = " << formatNumber(settings.follow) << "\n";
     if (!out)
         throw std::runtime_error("Could not write settings file " + path.string());
 }
@@ -387,6 +393,7 @@ void applyTileSetSettings(const Settings& settings, int width, int height, TileS
     d.shade = settings.shade;
     d.cliff = settings.cliff.fraction(tileSize);
     d.cliffShade = settings.cliffShade;
+    options.follow = settings.follow;
 }
 
 

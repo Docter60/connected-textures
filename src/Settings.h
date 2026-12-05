@@ -66,6 +66,7 @@ struct Settings {
     double shade = 0.5;
     Length cliff{0.0, false};
     double cliffShade = 0.5;
+    double follow = 0.0; ///< how strongly seams follow the textures' cracks (corner tiles)
 };
 
 

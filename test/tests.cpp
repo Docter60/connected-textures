@@ -1349,6 +1349,73 @@ void testDecorations() {
 }
 
 
+void testGuidedSeams() {
+    // A guide with a cheap valley across the tile: a seam between a top and a bottom half moves
+    // into it, but still crosses the edges where it must
+    const int size = 64;
+    GradientParams params = makeParams(size, size);
+    SeamGuide guide;
+    guide.width = guide.height = size;
+    guide.strength = 1.0;
+    guide.cost.assign((size_t)size * size, 1.0f);
+    const int valley = (int)(0.64 * size);
+    for (int y = valley - 1; y <= valley + 1; ++y)
+        for (int x = 0; x < size; ++x)
+            guide.cost[(size_t)y * size + x] = 0.0f;
+    auto seamRow = [&](const Gradient& g, int x) {
+        int y = 0;
+        while (y < size && g.at(x, y) < 0.5f)
+            ++y;
+        return y;
+    };
+    bool followed = true, crossed = true;
+    for (uint64_t seed = 1; seed <= 5; ++seed) {
+        std::mt19937_64 rng = tileRng(seed, 3);
+        const Gradient g = generateGradient(uniformTile(CORNER_TL | CORNER_TR, 0.5), params, rng, &guide);
+        followed = followed && std::abs(seamRow(g, size / 2) - valley) <= 2;
+        crossed = crossed && std::abs(seamRow(g, 0) - size / 2) <= 1 && std::abs(seamRow(g, size - 1) - size / 2) <= 1;
+    }
+    CHECK(followed);
+    CHECK(crossed);
+
+    // Strength 0 leaves the random seam as it was
+    guide.strength = 0.0;
+    std::mt19937_64 a = tileRng(4, 3), b = tileRng(4, 3);
+    CHECK(generateGradient(uniformTile(CORNER_TL, 0.5), params, a, &guide).weights ==
+          generateGradient(uniformTile(CORNER_TL, 0.5), params, b).weights);
+
+    // A tile set whose seams follow its textures still has the same pixels along shared edges
+    Image stones(size, size, 1), sand = solidImage(size, size, {90});
+    for (int y = 0; y < size; ++y)
+        for (int x = 0; x < size; ++x)
+            stones.at(x, y)[0] = (unsigned char)(127 + 120 * std::sin(x * 0.4) * std::cos(y * 0.3));
+    TileSetOptions options;
+    options.params = params;
+    options.follow = 0.8;
+    options.crossings = 2;
+    TileSet set = generateTileSet(stones, sand, options);
+    options.follow = 0.0;
+    TileSet random = generateTileSet(stones, sand, options);
+    bool sameEdges = true, changed = false;
+    for (int id : set.ids) {
+        changed = changed || set.weights(id).weights != random.weights(id).weights;
+        for (int other : set.ids) {
+            const CornerTile a = set.cornerTile(id), b = set.cornerTile(other);
+            // Right edges with the same corners and crossing
+            if (a.corners[1] == b.corners[1] && a.corners[3] == b.corners[3] && a.edges[EDGE_RIGHT] == b.edges[EDGE_RIGHT])
+                for (int y = 0; y < size; ++y)
+                    sameEdges = sameEdges && std::abs(set.weights(id).at(size - 1, y) - set.weights(other).at(size - 1, y)) <= 0.01f;
+        }
+    }
+    CHECK(changed);
+    CHECK(sameEdges);
+    options.follow = 0.5;
+    options.kind = TileKind::Blob;
+    options.crossings = 1;
+    CHECK(throws<std::invalid_argument>([&] { generateTileSet(stones, sand, options); }));
+}
+
+
 void testRenderedMapIsSeamless() {
     const int size = 32;
     Image white = solidImage(size, size, {255}), black = solidImage(size, size, {0});
@@ -1732,6 +1799,7 @@ int main() {
         {"scripts", testScripts},
         {"paths", testPathTiles},
         {"decorations", testDecorations},
+        {"guided seams", testGuidedSeams},
         {"image round trip", testImageRoundTrip},
         {"png formats", testPngFormats},
         {"convert image", testConvertImage},

@@ -12,6 +12,7 @@
 #pragma once
 
 #include <cstdint>
+#include <algorithm>
 #include <random>
 #include <string>
 #include <vector>
@@ -151,8 +152,31 @@ struct Gradient {
  */
 Gradient generateGradient(unsigned mask, const GradientParams& params, std::mt19937_64& rng);
 
-/** Generates the gradient for a tile with the given corners and seam crossings */
-Gradient generateGradient(const TileSpec& spec, const GradientParams& params, std::mt19937_64& rng);
+/**
+ * Where seams would rather run: a cost for every pixel of the tile (0 = cheap, 1 = dear), for
+ * example the height of the textures, so seams follow their cracks and gaps and leave stones and
+ * tufts whole
+ */
+struct SeamGuide {
+    int width = 0;
+    int height = 0;
+    std::vector<float> cost;
+    /** How much the cost matters, from 0 (random seams) to 1 (only the cost and smoothness) */
+    double strength = 0.0;
+
+    float at(double x, double y) const {
+        const int px = std::clamp((int)(x * width), 0, width - 1), py = std::clamp((int)(y * height), 0, height - 1);
+        return cost[(size_t)py * width + px];
+    }
+};
+
+
+/**
+ * Generates the gradient for a tile with the given corners and seam crossings. With a guide,
+ * seams keep their crossings but wander where the guide's cost is low.
+ */
+Gradient generateGradient(const TileSpec& spec, const GradientParams& params, std::mt19937_64& rng,
+                          const SeamGuide* guide = nullptr);
 
 
 /**

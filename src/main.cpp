@@ -340,6 +340,8 @@ int run(int argc, char* argv[]) {
                              "use Godot's terrains");
     if (!options.gml1.empty() && (settings.frames > 1 || (layout.kind != ct::TileKind::Corner && terrainCount > 2)))
         throw ct::UsageError("--gml1 places still tiles, and blob and path tiles of two terrains only");
+    if (settings.follow > 0.0 && layout.kind != ct::TileKind::Corner)
+        throw ct::UsageError("--follow needs a corner layout (dual, legacy or gamemaker16)");
     if (!options.gml1.empty() && layout.kind != ct::TileKind::Corner && options.variants > 1)
         throw ct::UsageError("--gml1 places blob and path tiles of a single variant");
     if (settings.padding > 0 && (options.layout == ct::Layout::RpgMaker || options.layout == ct::Layout::RpgMakerXp))

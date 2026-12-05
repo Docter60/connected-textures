@@ -324,6 +324,10 @@ TileSet generateTileSet(const TileSetInputs& inputs, const TileSetOptions& optio
         throw std::invalid_argument("Several crossings per edge need a crossing spread above 0");
     if (!(options.tide >= 0.0))
         throw std::invalid_argument("tide must not be negative");
+    if (!(options.follow >= 0.0 && options.follow <= 1.0))
+        throw std::invalid_argument("follow must be between 0 and 1");
+    if (options.follow > 0.0 && options.kind != TileKind::Corner)
+        throw std::invalid_argument("Seams follow the textures in corner tiles only");
     for (const MapLayer& map : inputs.maps) {
         if ((int)map.images.size() != n)
             throw std::invalid_argument("The " + map.name + " maps need an image for every terrain");
@@ -368,9 +372,9 @@ TileSet generateTileSet(const TileSetInputs& inputs, const TileSetOptions& optio
                     image = convertImage(image, image.channels + 1, image.depth);
     }
 
-    // Heights for height blending: given, or the textures' brightness
+    // Heights for height blending and guided seams: given, or the textures' brightness
     std::vector<HeightMap> heights(n);
-    if (options.weights.height > 0.0) {
+    if (options.weights.height > 0.0 || options.follow > 0.0) {
         for (int t = 0; t < n; ++t)
             heights[t] = t < (int)inputs.heights.size() && !inputs.heights[t].empty() ? inputs.heights[t]
                                                                                         : heightMap(terrains[t]);
@@ -423,6 +427,41 @@ TileSet generateTileSet(const TileSetInputs& inputs, const TileSetOptions& optio
                 if (t == 0)
                     frameMaps[f].push_back({maps[m].name, maps[m].kind, {}});
                 frameMaps[f][m].images.push_back(shiftImage(maps[m].images[t], dx, dy));
+            }
+        }
+    }
+
+    // Guides for seams that follow the textures: per frame and seam, the heights of the
+    // terrains on both sides (moved with their flow), scaled to 0..1
+    std::vector<std::vector<SeamGuide>> guides;
+    if (options.follow > 0.0) {
+        guides.resize(options.frames);
+        for (int f = 0; f < options.frames; ++f) {
+            for (int t = 1; t < n; ++t) {
+                SeamGuide guide;
+                guide.width = width;
+                guide.height = height;
+                guide.strength = options.follow;
+                guide.cost.resize((size_t)width * height);
+                for (int y = 0; y < height; ++y) {
+                    for (int x = 0; x < width; ++x) {
+                        auto heightAt = [&](int terrain) {
+                            int dx = 0, dy = 0;
+                            if (terrain < (int)options.flow.size()) {
+                                dx = (int)std::lround(options.flow[terrain][0] * width * f / options.frames);
+                                dy = (int)std::lround(options.flow[terrain][1] * height * f / options.frames);
+                            }
+                            const HeightMap& map = heights[terrain];
+                            return map.at(((x - dx) % width + width) % width, ((y - dy) % height + height) % height);
+                        };
+                        guide.cost[(size_t)y * width + x] = heightAt(t) + heightAt(t - 1);
+                    }
+                }
+                const auto [low, high] = std::minmax_element(guide.cost.begin(), guide.cost.end());
+                const float lo = *low, span = std::max(*high - *low, 1e-6f);
+                for (float& c : guide.cost)
+                    c = (c - lo) / span;
+                guides[f].push_back(std::move(guide));
             }
         }
     }
@@ -496,7 +535,8 @@ TileSet generateTileSet(const TileSetInputs& inputs, const TileSetOptions& optio
                     spec.crossings[e] = crossingAt(tile.edges[e], frame);
                 std::mt19937_64 rng = original ? tileVariantRng(options.seed, id, variant)
                                                : layerRng(options.seed, id, variant, t);
-                seams[t - 1] = generateGradient(spec, frameParams(params, frame), rng);
+                seams[t - 1] = generateGradient(spec, frameParams(params, frame), rng,
+                                                guides.empty() ? nullptr : &guides[frame][t - 1]);
                 shapeWeights(seams[t - 1], &heights[t], &heights[t - 1], options.weights);
             }
             std::vector<const Image*> stack;

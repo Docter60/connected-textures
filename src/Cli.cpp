@@ -107,6 +107,8 @@ void printUsage(std::ostream& out) {
            "                           texture movement over the animation per terrain, lowest\n"
            "                           first, in texture sizes (whole numbers loop seamlessly)\n"
            "      --framerate <n>      animation frames per second in engine files (default 8)\n"
+           "      --follow <n>         how strongly seams follow the textures' cracks and gaps\n"
+           "                           (their height maps), 0-1 (default 0; corner layouts)\n"
            "      --padding <px>       pixels around every tile in the sheet, repeating its edges,\n"
            "                           against texture bleeding (default 0)\n"
            "\n"
