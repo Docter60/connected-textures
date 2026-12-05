@@ -1,11 +1,13 @@
 /**
  * @file Image.h
  *
- * 8-bit image container plus PNG loading and saving
+ * Image container (8 or 16 bits per sample) plus image loading and PNG saving
  */
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <vector>
 
@@ -15,40 +17,79 @@ namespace fs = std::filesystem;
 
 
 /**
- * An 8-bit image with interleaved channels (1 = grey, 2 = grey + alpha, 3 = RGB, 4 = RGBA)
+ * An image with interleaved channels (1 = grey, 2 = grey + alpha, 3 = RGB, 4 = RGBA) and 8 or 16
+ * bits per sample. 16-bit samples are stored as native-endian uint16_t.
  */
 struct Image {
     int width = 0;
     int height = 0;
     int channels = 0;
+    int depth = 8; ///< bits per sample: 8 or 16
     std::vector<unsigned char> pixels;
 
     Image() = default;
-    Image(int width, int height, int channels);
+    Image(int width, int height, int channels, int depth = 8);
 
     bool empty() const { return pixels.empty(); }
+    int bytesPerSample() const { return depth / 8; }
+    size_t bytesPerPixel() const { return (size_t)channels * bytesPerSample(); }
+    /** Largest sample value: 255 or 65535 */
+    int maxValue() const { return depth == 16 ? 65535 : 255; }
 
     unsigned char* at(int x, int y) { return pixels.data() + index(x, y); }
     const unsigned char* at(int x, int y) const { return pixels.data() + index(x, y); }
 
+    /** Sample c of pixel (x, y), in 0..maxValue() */
+    unsigned sample(int x, int y, int c) const {
+        const unsigned char* p = at(x, y) + (size_t)c * bytesPerSample();
+        if (depth == 8)
+            return *p;
+        uint16_t v;
+        std::memcpy(&v, p, 2);
+        return v;
+    }
+
+    void setSample(int x, int y, int c, unsigned value) {
+        unsigned char* p = at(x, y) + (size_t)c * bytesPerSample();
+        if (depth == 8) {
+            *p = (unsigned char)value;
+        } else {
+            uint16_t v = (uint16_t)value;
+            std::memcpy(p, &v, 2);
+        }
+    }
+
     /**
      * Copies src into this image with its top-left corner at (x, y). Both images must have the
-     * same channel count.
+     * same channel count and depth.
      */
     void blit(const Image& src, int x, int y);
 
+    /**
+     * Copies the w x h region at (srcX, srcY) of src to (x, y) in this image
+     */
+    void blit(const Image& src, int srcX, int srcY, int w, int h, int x, int y);
+
 private:
-    size_t index(int x, int y) const { return ((size_t)y * width + x) * channels; }
+    size_t index(int x, int y) const { return ((size_t)y * width + x) * bytesPerPixel(); }
 };
 
 
 /**
- * Width, height and channel count of an image file, without decoding its pixels
+ * Converts an image to another channel count and/or depth. Grey expands to RGB, colour reduces
+ * to grey by luminance, and a missing alpha channel becomes opaque.
+ */
+Image convertImage(const Image& image, int channels, int depth);
+
+
+/**
+ * Width, height, channel count and bit depth of an image file, without decoding its pixels
  */
 struct ImageInfo {
     int width = 0;
     int height = 0;
     int channels = 0;
+    int depth = 8;
 };
 
 
@@ -65,9 +106,16 @@ ImageInfo probeImage(const fs::path& path);
  *
  * @param path image to load (any format stb_image supports)
  * @param channels channel count to convert to, or 0 to keep the file's own
+ * @param depth bit depth to convert to (8 or 16), or 0 to keep the file's own
  * @throws std::runtime_error if the file cannot be read as an image
  */
-Image loadImage(const fs::path& path, int channels = 0);
+Image loadImage(const fs::path& path, int channels = 0, int depth = 0);
+
+
+/**
+ * Encodes an image as PNG. Large images are compressed on several threads.
+ */
+std::vector<unsigned char> encodePng(const Image& image);
 
 
 /**

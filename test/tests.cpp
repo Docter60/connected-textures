@@ -376,6 +376,98 @@ void testImageRoundTrip() {
 }
 
 
+void testPngFormats() {
+    // Every channel count at both depths, including sizes that are split into several bands
+    for (int depth : {8, 16}) {
+        for (int channels = 1; channels <= 4; ++channels) {
+            for (auto [w, h] : {std::pair{1, 1}, std::pair{7, 5}, std::pair{1200, 700}}) {
+                Image image(w, h, channels, depth);
+                std::mt19937 rng((unsigned)(w * 31 + channels * 7 + depth));
+                for (int y = 0; y < h; ++y)
+                    for (int x = 0; x < w; ++x)
+                        for (int c = 0; c < channels; ++c)
+                            image.setSample(x, y, c, (x * 3 + y * 5 + (rng() % 4)) % (unsigned)(image.maxValue() + 1));
+                fs::path path = tempFile("formats.png");
+                savePng(image, path);
+                ImageInfo info = probeImage(path);
+                CHECK(info.width == w && info.height == h && info.channels == channels && info.depth == depth);
+                Image loaded = loadImage(path);
+                CHECK_MSG(loaded.depth == depth && loaded.pixels == image.pixels,
+                          "depth " << depth << " channels " << channels << " size " << w << "x" << h);
+                fs::remove(path);
+            }
+        }
+    }
+}
+
+
+void testConvertImage() {
+    Image rgb = solidImage(2, 2, {255, 0, 0});
+    Image rgba16 = convertImage(rgb, 4, 16);
+    CHECK(rgba16.depth == 16 && rgba16.sample(1, 1, 0) == 65535 && rgba16.sample(1, 1, 1) == 0 &&
+          rgba16.sample(1, 1, 3) == 65535);
+    Image grey = convertImage(rgba16, 1, 8);
+    CHECK(grey.channels == 1 && grey.sample(0, 0, 0) == 77); // red's luma, rounded
+    Image back = convertImage(convertImage(rgb, 3, 16), 3, 8);
+    CHECK(back.pixels == rgb.pixels);
+}
+
+
+void testFastDistanceMatchesReference() {
+    // The fast distance field may differ from brute force only by a fraction of an 8-bit step
+    float worst = 0.0f;
+    for (int style = 0; style < 2; ++style) {
+        for (double roughness : {0.0, 0.09, 0.4}) {
+            for (double blend : {0.02, 0.08, 0.2}) {
+                GradientParams params;
+                params.width = 80;
+                params.height = 61;
+                params.style = style ? CurveStyle::Wave : CurveStyle::Walk;
+                params.roughness = roughness;
+                params.blend = blend;
+                validateParams(params);
+                for (unsigned mask = 0; mask < TILE_COUNT; ++mask) {
+                    std::mt19937_64 rngA = tileRng(3, mask), rngB = tileRng(3, mask);
+                    Gradient fast = generateGradient(mask, params, rngA);
+                    GradientParams reference = params;
+                    reference.referenceDistance = true;
+                    Gradient exact = generateGradient(mask, reference, rngB);
+                    for (size_t i = 0; i < fast.weights.size(); ++i)
+                        worst = std::max(worst, std::abs(fast.weights[i] - exact.weights[i]));
+                }
+            }
+        }
+    }
+    CHECK_MSG(worst < 0.5f / 255.0f, "worst weight difference " << worst);
+}
+
+
+void testSrgbEncoding() {
+    // Mixing white into black in linear light must round like the exact sRGB formula
+    Image white = solidImage(1, 1, {255}), black = solidImage(1, 1, {0});
+    int mismatches = 0, worst = 0;
+    for (int i = 1; i < 2000; ++i) {
+        float r = i / 2000.0f;
+        Image mixed = blendTile(white, black, constantGradient(1, 1, r), ColorSpace::Linear);
+        double linear = 1.0 - r;
+        double srgb = linear <= 0.0031308 ? linear * 12.92 : 1.055 * std::pow(linear, 1.0 / 2.4) - 0.055;
+        int expected = (int)std::lround(srgb * 255.0);
+        int got = mixed.at(0, 0)[0];
+        mismatches += got != expected;
+        worst = std::max(worst, std::abs(got - expected));
+    }
+    CHECK_MSG(worst <= 1 && mismatches <= 2, mismatches << " mismatches, worst " << worst);
+
+    // 16-bit blending keeps the extra precision
+    Image red16 = convertImage(solidImage(2, 2, {255, 0, 0}), 3, 16);
+    Image green16 = convertImage(solidImage(2, 2, {0, 255, 0}), 3, 16);
+    Image mid = blendTile(red16, green16, constantGradient(2, 2, 0.5f), ColorSpace::Linear);
+    CHECK(mid.depth == 16 && std::abs((int)mid.sample(0, 0, 0) - 48192) <= 1); // sRGB of 0.5 is 0.73536
+    CHECK(blendTile(red16, green16, constantGradient(2, 2, 0.0f)).pixels == red16.pixels);
+    CHECK(throws<std::invalid_argument>([&] { blendTile(red16, solidImage(2, 2, {0, 255, 0}), constantGradient(2, 2, 0.5f)); }));
+}
+
+
 void testSettings() {
     Settings s;
     applySetting(s, "seam", "0.3");
@@ -473,6 +565,8 @@ void testCommandLine() {
     CHECK(throws<UsageError>([] { parse({"--count", "0"}); }));
     CHECK(throws<UsageError>([] { parse({"--layout", "grid"}); }));
     CHECK(throws<UsageError>([] { parse({"--split=yes"}); }));
+    CHECK(parse({"--depth", "16"}).depth == 16);
+    CHECK(throws<UsageError>([] { parse({"--depth", "12"}); }));
 }
 
 } // namespace
@@ -490,6 +584,10 @@ int main() {
         {"blending", testBlending},
         {"rendered map is seamless", testRenderedMapIsSeamless},
         {"image round trip", testImageRoundTrip},
+        {"png formats", testPngFormats},
+        {"convert image", testConvertImage},
+        {"fast distance matches reference", testFastDistanceMatchesReference},
+        {"srgb encoding", testSrgbEncoding},
         {"settings", testSettings},
         {"command line", testCommandLine},
     };

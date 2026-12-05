@@ -86,11 +86,13 @@ int run(int argc, char* argv[]) {
     if (!outDir.empty() && !fs::is_directory(outDir))
         throw std::runtime_error("Output directory " + outDir.string() + " does not exist");
 
-    // Load both textures with the larger channel count, so a grey or opaque texture is
-    // converted instead of the other texture losing its colour or alpha
-    int channels = std::max(ct::probeImage(options.top).channels, ct::probeImage(options.bottom).channels);
-    ct::Image top = ct::loadImage(options.top, channels);
-    ct::Image bottom = ct::loadImage(options.bottom, channels);
+    // Load both textures with the larger channel count and bit depth, so a grey, opaque or 8-bit
+    // texture is converted instead of the other texture losing its colour, alpha or precision
+    const ct::ImageInfo topInfo = ct::probeImage(options.top), bottomInfo = ct::probeImage(options.bottom);
+    const int channels = std::max(topInfo.channels, bottomInfo.channels);
+    const int depth = options.depth != 0 ? options.depth : std::max(topInfo.depth, bottomInfo.depth);
+    ct::Image top = ct::loadImage(options.top, channels, depth);
+    ct::Image bottom = ct::loadImage(options.bottom, channels, depth);
     if (top.width != bottom.width || top.height != bottom.height) {
         throw std::runtime_error("Top and bottom images must be the same size (" + std::to_string(top.width) + "x" +
                                  std::to_string(top.height) + " vs " + std::to_string(bottom.width) + "x" +

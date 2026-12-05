@@ -58,6 +58,8 @@ struct GradientParams {
     CurveStyle style = CurveStyle::Walk;
     int waves = 4;            ///< number of sine waves summed for CurveStyle::Wave
     DiagonalConnect diagonals = DiagonalConnect::Top;
+    /** For testing: compute seam distances by brute force instead of the fast method */
+    bool referenceDistance = false;
 };
 
 

@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 
@@ -121,6 +122,7 @@ struct Curve {
     Material inside = Material::Top;
     std::vector<double> offsets;
     std::vector<Vec2> points;
+    double minOffset = 0.0, maxOffset = 0.0; ///< range of offsets, set by perturbCurve
 
     double length() const { return isArc ? HALF_PI * base : 1.0; }
 
@@ -147,8 +149,14 @@ struct Curve {
         if (isArc) {
             double a = std::abs(p.x - corner.x);
             double b = std::abs(p.y - corner.y);
+            double r2 = a * a + b * b;
+            double low = std::max(0.0, base + minOffset), high = base + maxOffset;
+            if (r2 < low * low)
+                return true;
+            if (r2 >= high * high)
+                return false;
             double t = std::atan2(b, a) / HALF_PI;
-            return std::sqrt(a * a + b * b) < base + offsetAt(t);
+            return std::sqrt(r2) < base + offsetAt(t);
         }
         double along = horizontal ? p.x : p.y;
         double across = horizontal ? p.y : p.x;
@@ -289,11 +297,126 @@ void perturbCurve(Curve& curve, const GradientParams& params, std::mt19937_64& r
     }
 
     curve.points.resize(n);
+    curve.minOffset = curve.maxOffset = 0.0;
     for (int i = 0; i < n; ++i) {
         curve.offsets[i] *= scale;
+        curve.minOffset = std::min(curve.minOffset, curve.offsets[i]);
+        curve.maxOffset = std::max(curve.maxOffset, curve.offsets[i]);
         double t = (double)i / (n - 1);
         curve.points[i] = curve.pointAt(t, curve.base + curve.offsets[i]);
     }
+}
+
+
+struct Segment {
+    Vec2 a, b;
+    int first, last; ///< index range of the segments of the same curve
+};
+
+
+/**
+ * Distance from every pixel centre to the nearest segment, capped at `cap`, by brute force:
+ * each segment visits every pixel within `cap` of it. Exact, but slow when segments are short
+ * compared with the cap. Kept as the reference for testing distanceField.
+ */
+std::vector<double> distanceFieldReference(const std::vector<Segment>& segments, int w, int h, double cap) {
+    std::vector<double> distance((size_t)w * h, cap);
+    for (const Segment& s : segments) {
+        int x0 = std::max(0, (int)std::floor((std::min(s.a.x, s.b.x) - cap) * w - 0.5));
+        int x1 = std::min(w - 1, (int)std::ceil((std::max(s.a.x, s.b.x) + cap) * w - 0.5));
+        int y0 = std::max(0, (int)std::floor((std::min(s.a.y, s.b.y) - cap) * h - 0.5));
+        int y1 = std::min(h - 1, (int)std::ceil((std::max(s.a.y, s.b.y) + cap) * h - 0.5));
+        for (int y = y0; y <= y1; ++y) {
+            for (int x = x0; x <= x1; ++x) {
+                Vec2 p{(x + 0.5) / w, (y + 0.5) / h};
+                double& d = distance[(size_t)y * w + x];
+                d = std::min(d, segmentDistance(p, s.a, s.b));
+            }
+        }
+    }
+    return distance;
+}
+
+
+/**
+ * Distance from every pixel centre to the nearest segment, capped at `cap`.
+ *
+ * Pixels next to the curve get exact distances. Every other pixel then learns, in a few raster
+ * sweeps, which segments are nearest to its neighbours, and measures its exact distance to those
+ * and the segments beside them. The cost is a few segment distances per pixel, independent of
+ * the cap; the result matches the brute-force distance except, rarely, by a tiny amount.
+ */
+std::vector<double> distanceField(const std::vector<Segment>& segments, int w, int h, double cap) {
+    const size_t count = (size_t)w * h;
+    std::vector<double> distance(count, std::numeric_limits<double>::infinity());
+    std::vector<int> nearest(count, -1);
+    const double px = 1.0 / w, py = 1.0 / h;
+    // Propagation stops a little beyond the cap; nothing farther away is needed
+    const double limit = cap + 2.0 * std::max(px, py);
+
+    auto measure = [&](size_t i, Vec2 p, int s) {
+        double d = segmentDistance(p, segments[s].a, segments[s].b);
+        if (d < distance[i]) {
+            distance[i] = d;
+            nearest[i] = s;
+        }
+    };
+
+    // Seed: pixels within two pixels of each segment
+    for (int s = 0; s < (int)segments.size(); ++s) {
+        const Segment& seg = segments[s];
+        int x0 = std::max(0, (int)std::floor(std::min(seg.a.x, seg.b.x) * w - 2.5));
+        int x1 = std::min(w - 1, (int)std::ceil(std::max(seg.a.x, seg.b.x) * w + 1.5));
+        int y0 = std::max(0, (int)std::floor(std::min(seg.a.y, seg.b.y) * h - 2.5));
+        int y1 = std::min(h - 1, (int)std::ceil(std::max(seg.a.y, seg.b.y) * h + 1.5));
+        for (int y = y0; y <= y1; ++y)
+            for (int x = x0; x <= x1; ++x)
+                measure((size_t)y * w + x, {(x + 0.5) * px, (y + 0.5) * py}, s);
+    }
+
+    // Try the segments nearest to neighbour q, and the segments either side of them
+    auto relax = [&](int x, int y, int qx, int qy) {
+        if (qx < 0 || qy < 0 || qx >= w || qy >= h)
+            return;
+        size_t q = (size_t)qy * w + qx;
+        int s = nearest[q];
+        if (s < 0 || distance[q] > limit)
+            return;
+        size_t i = (size_t)y * w + x;
+        if (nearest[i] == s)
+            return;
+        Vec2 p{(x + 0.5) * px, (y + 0.5) * py};
+        int from = std::max(segments[s].first, s - 2), to = std::min(segments[s].last, s + 2);
+        for (int t = from; t <= to; ++t)
+            measure(i, p, t);
+    };
+
+    for (int round = 0; round < 2; ++round) {
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                relax(x, y, x - 1, y);
+                relax(x, y, x - 1, y - 1);
+                relax(x, y, x, y - 1);
+                relax(x, y, x + 1, y - 1);
+            }
+            for (int x = w - 1; x >= 0; --x)
+                relax(x, y, x + 1, y);
+        }
+        for (int y = h - 1; y >= 0; --y) {
+            for (int x = w - 1; x >= 0; --x) {
+                relax(x, y, x + 1, y);
+                relax(x, y, x + 1, y + 1);
+                relax(x, y, x, y + 1);
+                relax(x, y, x - 1, y + 1);
+            }
+            for (int x = 0; x < w; ++x)
+                relax(x, y, x - 1, y);
+        }
+    }
+
+    for (double& d : distance)
+        d = std::min(d, cap);
+    return distance;
 }
 
 } // namespace
@@ -346,26 +469,16 @@ Gradient generateGradient(unsigned mask, const GradientParams& params, std::mt19
     for (Curve& c : shape.curves)
         perturbCurve(c, params, rng);
 
-    // Distance to the nearest seam, capped at the blend distance. Each segment only visits the
-    // pixels within the blend distance of it, which keeps this fast for large tiles.
-    const double blend = params.blend;
-    std::vector<double> distance((size_t)w * h, blend);
+    // Distance to the nearest seam, capped at the blend distance
+    std::vector<Segment> segments;
     for (const Curve& c : shape.curves) {
-        for (size_t i = 1; i < c.points.size(); ++i) {
-            Vec2 a = c.points[i - 1], b = c.points[i];
-            int x0 = std::max(0, (int)std::floor((std::min(a.x, b.x) - blend) * w - 0.5));
-            int x1 = std::min(w - 1, (int)std::ceil((std::max(a.x, b.x) + blend) * w - 0.5));
-            int y0 = std::max(0, (int)std::floor((std::min(a.y, b.y) - blend) * h - 0.5));
-            int y1 = std::min(h - 1, (int)std::ceil((std::max(a.y, b.y) + blend) * h - 0.5));
-            for (int y = y0; y <= y1; ++y) {
-                for (int x = x0; x <= x1; ++x) {
-                    Vec2 p{(x + 0.5) / w, (y + 0.5) / h};
-                    double& d = distance[(size_t)y * w + x];
-                    d = std::min(d, segmentDistance(p, a, b));
-                }
-            }
-        }
+        int first = (int)segments.size(), last = first + (int)c.points.size() - 2;
+        for (size_t i = 1; i < c.points.size(); ++i)
+            segments.push_back({c.points[i - 1], c.points[i], first, last});
     }
+    const double blend = params.blend;
+    std::vector<double> distance = params.referenceDistance ? distanceFieldReference(segments, w, h, blend)
+                                                            : distanceField(segments, w, h, blend);
 
     g.weights.resize((size_t)w * h);
     for (int y = 0; y < h; ++y) {

@@ -40,6 +40,8 @@ struct CliOptions {
     Layout layout = Layout::Dual;
     fs::path preview;
     int count = 1;
+    /** Output bits per sample: 8, 16, or 0 to use the larger of the inputs' */
+    int depth = 0;
     bool split = false;
     bool help = false;
     /** Settings given as options, in command-line order, applied after the settings file */

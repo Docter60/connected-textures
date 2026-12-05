@@ -5,81 +5,111 @@
  */
 #include "TileSet.h"
 
+#include "Parallel.h"
+
 #include <algorithm>
-#include <atomic>
 #include <cmath>
-#include <exception>
-#include <mutex>
+#include <cstring>
 #include <stdexcept>
-#include <thread>
 #include <vector>
 
 namespace ct {
 
 namespace {
 
-struct SrgbTable {
-    float toLinear[256];
-    SrgbTable() {
-        for (int i = 0; i < 256; ++i) {
-            double v = i / 255.0;
-            toLinear[i] = (float)(v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4));
+double srgbToLinear(double v) {
+    return v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4);
+}
+
+
+/**
+ * Converts stored sample values to floats in [0, 1] and back, for one bit depth and colour space.
+ * Decoding is a table lookup. Encoding to sRGB finds the stored value whose range contains v by
+ * binary search over the range boundaries, which gives the same result as rounding the exact
+ * sRGB curve without evaluating pow per sample.
+ */
+struct SampleCodec {
+    int maxValue = 255;
+    bool linear = false;
+    std::vector<float> toFloat;    ///< by stored value
+    std::vector<float> boundaries; ///< linear: value k encodes everything in [boundaries[k-1], boundaries[k])
+    /** linear: the smallest stored value in each of BUCKETS equal slices of [0, 1] */
+    std::vector<unsigned> bucketStart;
+    static constexpr int BUCKETS = 1 << 16;
+
+    SampleCodec(int depth, bool linear) : maxValue(depth == 16 ? 65535 : 255), linear(linear) {
+        toFloat.resize((size_t)maxValue + 1);
+        for (int i = 0; i <= maxValue; ++i)
+            toFloat[i] = (float)(linear ? srgbToLinear((double)i / maxValue) : (double)i / maxValue);
+        if (linear) {
+            boundaries.resize((size_t)maxValue);
+            for (int k = 0; k < maxValue; ++k)
+                boundaries[k] = (float)srgbToLinear((k + 0.5) / maxValue);
+            bucketStart.resize(BUCKETS);
+            unsigned k = 0;
+            for (int b = 0; b < BUCKETS; ++b) {
+                float start = (float)b / BUCKETS;
+                while (k < (unsigned)maxValue && boundaries[k] <= start)
+                    ++k;
+                bucketStart[b] = k;
+            }
         }
     }
+
+    unsigned encode(float v) const {
+        v = std::clamp(v, 0.0f, 1.0f);
+        if (!linear)
+            return (unsigned)std::lround(v * (float)maxValue);
+        // Start at the bucket's first value and step past the few boundaries inside the bucket
+        unsigned k = bucketStart[std::min(BUCKETS - 1, (int)(v * BUCKETS))];
+        while (k < (unsigned)maxValue && boundaries[k] <= v)
+            ++k;
+        return k;
+    }
+
+    static const SampleCodec& get(int depth, bool linear) {
+        static const SampleCodec codecs[4] = {{8, false}, {8, true}, {16, false}, {16, true}};
+        return codecs[(depth == 16 ? 2 : 0) + (linear ? 1 : 0)];
+    }
 };
-
-const SrgbTable& srgbTable() {
-    static const SrgbTable table;
-    return table;
-}
-
-float linearToSrgb(float v) {
-    v = std::clamp(v, 0.0f, 1.0f);
-    return v <= 0.0031308f ? v * 12.92f : 1.055f * std::pow(v, 1.0f / 2.4f) - 0.055f;
-}
-
-unsigned char toByte(float v) {
-    return (unsigned char)std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f);
-}
 
 } // namespace
 
 
 Image blendTile(const Image& top, const Image& bottom, const Gradient& gradient, ColorSpace space) {
-    if (top.width != bottom.width || top.height != bottom.height || top.channels != bottom.channels)
-        throw std::invalid_argument("blendTile: textures must have the same size and channel count");
+    if (top.width != bottom.width || top.height != bottom.height || top.channels != bottom.channels ||
+        top.depth != bottom.depth)
+        throw std::invalid_argument("blendTile: textures must have the same size, channel count and depth");
+    if (gradient.width != top.width || gradient.height != top.height)
+        throw std::invalid_argument("blendTile: gradient size does not match the textures");
 
     const int channels = top.channels;
     const bool hasAlpha = channels == 2 || channels == 4;
     const int colorChannels = hasAlpha ? channels - 1 : channels;
-    const bool linear = space == ColorSpace::Linear;
-    const SrgbTable& table = srgbTable();
-    auto decode = [&](unsigned char v) { return linear ? table.toLinear[v] : v / 255.0f; };
-    auto encode = [&](float v) { return toByte(linear ? linearToSrgb(v) : v); };
+    const SampleCodec& color = SampleCodec::get(top.depth, space == ColorSpace::Linear);
+    const SampleCodec& plain = SampleCodec::get(top.depth, false);
+    const size_t pixelBytes = top.bytesPerPixel();
 
-    Image out(top.width, top.height, channels);
+    Image out(top.width, top.height, channels, top.depth);
     for (int y = 0; y < out.height; ++y) {
         for (int x = 0; x < out.width; ++x) {
-            const unsigned char* t = top.at(x, y);
-            const unsigned char* b = bottom.at(x, y);
-            unsigned char* o = out.at(x, y);
             const float r = gradient.at(x, y);
             if (r <= 0.0f || r >= 1.0f) {
-                const unsigned char* src = r <= 0.0f ? t : b;
-                std::copy(src, src + channels, o);
+                const unsigned char* src = r <= 0.0f ? top.at(x, y) : bottom.at(x, y);
+                std::memcpy(out.at(x, y), src, pixelBytes);
                 continue;
             }
 
-            float ta = hasAlpha ? t[channels - 1] / 255.0f : 1.0f;
-            float ba = hasAlpha ? b[channels - 1] / 255.0f : 1.0f;
+            float ta = hasAlpha ? plain.toFloat[top.sample(x, y, channels - 1)] : 1.0f;
+            float ba = hasAlpha ? plain.toFloat[bottom.sample(x, y, channels - 1)] : 1.0f;
             float alpha = (1.0f - r) * ta + r * ba;
             for (int c = 0; c < colorChannels; ++c) {
-                float tc = decode(t[c]), bc = decode(b[c]);
+                float tc = color.toFloat[top.sample(x, y, c)], bc = color.toFloat[bottom.sample(x, y, c)];
                 float mixed = alpha > 0.0f ? ((1.0f - r) * ta * tc + r * ba * bc) / alpha : (1.0f - r) * tc + r * bc;
-                o[c] = encode(mixed);
+                out.setSample(x, y, c, color.encode(mixed));
             }
             if (hasAlpha)
-                o[channels - 1] = toByte(alpha);
+                out.setSample(x, y, channels - 1, plain.encode(alpha));
         }
     }
     return out;
@@ -90,39 +120,16 @@ TileArray generateTiles(const Image& top, const Image& bottom, const GradientPar
                         ColorSpace space) {
     if (top.width != bottom.width || top.height != bottom.height)
         throw std::invalid_argument("Top and bottom images do not share the same dimensions");
-    if (top.channels != bottom.channels)
-        throw std::invalid_argument("Top and bottom images must have the same channel count");
+    if (top.channels != bottom.channels || top.depth != bottom.depth)
+        throw std::invalid_argument("Top and bottom images must have the same channel count and depth");
     if (params.width != top.width || params.height != top.height)
         throw std::invalid_argument("Gradient size does not match the images");
 
     TileArray tiles;
-    std::atomic<int> next{0};
-    std::exception_ptr failure;
-    std::mutex failureMutex;
-
-    auto worker = [&]() {
-        for (int mask = next++; mask < TILE_COUNT; mask = next++) {
-            try {
-                std::mt19937_64 rng = tileRng(seed, (unsigned)mask);
-                tiles[mask] = blendTile(top, bottom, generateGradient((unsigned)mask, params, rng), space);
-            } catch (...) {
-                std::lock_guard<std::mutex> lock(failureMutex);
-                if (!failure)
-                    failure = std::current_exception();
-            }
-        }
-    };
-
-    unsigned threadCount = std::clamp(std::thread::hardware_concurrency(), 1u, (unsigned)TILE_COUNT);
-    std::vector<std::thread> threads;
-    for (unsigned i = 1; i < threadCount; ++i)
-        threads.emplace_back(worker);
-    worker();
-    for (std::thread& t : threads)
-        t.join();
-
-    if (failure)
-        std::rethrow_exception(failure);
+    parallelFor(TILE_COUNT, [&](int mask) {
+        std::mt19937_64 rng = tileRng(seed, (unsigned)mask);
+        tiles[mask] = blendTile(top, bottom, generateGradient((unsigned)mask, params, rng), space);
+    });
     return tiles;
 }
 
@@ -158,12 +165,12 @@ constexpr Placement LEGACY_LAYOUT[] = {
 Image composeSheet(const TileArray& tiles, Layout layout) {
     const int w = tiles[0].width, h = tiles[0].height;
     if (layout == Layout::Dual) {
-        Image sheet(w * 4, h * 4, tiles[0].channels);
+        Image sheet(w * 4, h * 4, tiles[0].channels, tiles[0].depth);
         for (int mask = 0; mask < TILE_COUNT; ++mask)
             sheet.blit(tiles[mask], (mask % 4) * w, (mask / 4) * h);
         return sheet;
     }
-    Image sheet(w * 5, h * 3, tiles[0].channels);
+    Image sheet(w * 5, h * 3, tiles[0].channels, tiles[0].depth);
     for (const Placement& p : LEGACY_LAYOUT)
         sheet.blit(tiles[p.mask], p.column * w, p.row * h);
     return sheet;
@@ -185,7 +192,7 @@ Image renderMap(const TileArray& tiles, const std::vector<std::string>& corners)
 
     const int w = tiles[0].width, h = tiles[0].height;
     const size_t columns = corners[0].size() - 1, rows = corners.size() - 1;
-    Image map(w * (int)columns, h * (int)rows, tiles[0].channels);
+    Image map(w * (int)columns, h * (int)rows, tiles[0].channels, tiles[0].depth);
     for (size_t row = 0; row < rows; ++row) {
         for (size_t column = 0; column < columns; ++column) {
             unsigned mask = (isTop(column, row) ? CORNER_TL : 0u) | (isTop(column + 1, row) ? CORNER_TR : 0u) |

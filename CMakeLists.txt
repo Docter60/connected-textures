@@ -23,6 +23,12 @@ add_library(stb STATIC third_party/stb/stb_impl.c)
 target_include_directories(stb SYSTEM PUBLIC third_party/stb)
 target_compile_options(stb PRIVATE $<IF:$<C_COMPILER_ID:MSVC>,/W0,-w>)
 
+# miniz: deflate compression for the PNG writer
+add_library(miniz STATIC third_party/miniz/miniz.c)
+target_include_directories(miniz SYSTEM PUBLIC third_party/miniz)
+target_compile_definitions(miniz PUBLIC MINIZ_NO_STDIO MINIZ_NO_TIME MINIZ_NO_ARCHIVE_APIS MINIZ_NO_ZLIB_COMPATIBLE_NAMES)
+target_compile_options(miniz PRIVATE $<IF:$<C_COMPILER_ID:MSVC>,/W0,-w>)
+
 # Everything except main(), shared by the executable and the tests
 add_library(ct_core STATIC
     src/Cli.cpp
@@ -32,7 +38,7 @@ add_library(ct_core STATIC
     src/TileSet.cpp
 )
 target_include_directories(ct_core PUBLIC src)
-target_link_libraries(ct_core PUBLIC stb Threads::Threads)
+target_link_libraries(ct_core PUBLIC stb miniz Threads::Threads)
 
 add_executable(ct src/main.cpp)
 target_link_libraries(ct PRIVATE ct_core)
@@ -67,6 +73,7 @@ if(BUILD_TESTING)
              COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/legacy.png --seed 1 --layout legacy
                      -s ${CMAKE_CURRENT_SOURCE_DIR}/test/legacy_settings.txt)
     add_test(NAME cli_variants COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/variant.png --count 2 --curve wave)
+    add_test(NAME cli_depth16 COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/depth16.png --seed 1 --depth 16)
     add_test(NAME cli_help COMMAND ct --help)
     add_test(NAME cli_rejects_missing_image COMMAND ct -t missing.png -b missing.png -o ${CT_TEST_OUT}/x.png)
     add_test(NAME cli_rejects_unknown_option COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/x.png --bogus 1)
