@@ -63,25 +63,62 @@ double standardNormal(std::mt19937_64& rng) {
 }
 
 
+/** Brownian bridge of n values: a random walk pinned to zero at both ends, expected RMS rms */
+std::vector<double> brownianBridge(int n, double rms, std::mt19937_64& rng) {
+    // The bridge's variance averaged over the curve is sigma^2 * (n - 1) / 6
+    std::vector<double> values(n, 0.0);
+    double sigma = rms * std::sqrt(6.0 / (n - 1));
+    for (int i = 1; i < n; ++i)
+        values[i] = values[i - 1] + sigma * standardNormal(rng);
+    double end = values[n - 1];
+    for (int i = 0; i < n; ++i)
+        values[i] -= end * i / (n - 1);
+    return values;
+}
+
+
+/** Value of a Catmull-Rom spline through points at parameter t in [0, 1] */
+double catmullRom(const std::vector<double>& points, double t) {
+    const int last = (int)points.size() - 1;
+    double f = std::clamp(t, 0.0, 1.0) * last;
+    int i = std::min((int)f, last - 1);
+    double u = f - i;
+    double p0 = points[std::max(i - 1, 0)], p1 = points[i], p2 = points[i + 1], p3 = points[std::min(i + 2, last)];
+    return 0.5 * (2.0 * p1 + (p2 - p0) * u + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * u * u +
+                  (3.0 * (p1 - p2) + p3 - p0) * u * u * u);
+}
+
+
+/** Subtracts the straight line from the first to the last value, so both ends are zero */
+void pinEnds(std::vector<double>& values) {
+    const int n = (int)values.size();
+    double start = values[0], end = values[n - 1];
+    for (int i = 0; i < n; ++i)
+        values[i] -= start + (end - start) * i / (n - 1);
+}
+
+
 /**
- * Random offsets for n evenly spaced samples, zero at both ends, with an expected RMS of rms
+ * Random offsets for n evenly spaced samples along a curve of the given length (in tiles), zero
+ * at both ends, with an RMS of about rms
  */
-std::vector<double> seamNoise(int n, double rms, const GradientParams& params, std::mt19937_64& rng) {
+std::vector<double> seamNoise(int n, double rms, double length, const GradientParams& params, std::mt19937_64& rng) {
     std::vector<double> offsets(n, 0.0);
     if (rms <= 0.0)
         return offsets;
 
     if (params.style == CurveStyle::Walk) {
-        // Brownian bridge: a random walk with the straight line from its first to its last value
-        // subtracted, so it ends exactly where it started without rejecting attempts.
-        // Its variance averaged over the curve is sigma^2 * (n - 1) / 6.
-        double sigma = rms * std::sqrt(6.0 / (n - 1));
-        for (int i = 1; i < n; ++i)
-            offsets[i] = offsets[i - 1] + sigma * standardNormal(rng);
-        double end = offsets[n - 1];
+        int steps = params.scale > 0.0 ? std::max(2, (int)std::lround(length / params.scale)) : n - 1;
+        if (steps >= n - 1)
+            return brownianBridge(n, rms, rng);
+        // A coarser walk, smoothly interpolated
+        std::vector<double> control = brownianBridge(steps + 1, rms, rng);
         for (int i = 0; i < n; ++i)
-            offsets[i] -= end * i / (n - 1);
-    } else {
+            offsets[i] = catmullRom(control, (double)i / (n - 1));
+        return offsets;
+    }
+
+    if (params.style == CurveStyle::Wave) {
         // Sum of sine waves with half-periods that fit the curve; amplitude falls off as 1/k
         double power = 0.0;
         std::vector<double> phases(params.waves);
@@ -97,13 +134,35 @@ std::vector<double> seamNoise(int n, double rms, const GradientParams& params, s
                 v += std::sin(PI * k * t + phases[k - 1]) / k;
             offsets[i] = scale * v;
         }
-        // Like the walk, pin both ends so the curve starts and ends on its canonical position
-        double start = offsets[0], end = offsets[n - 1];
+        pinEnds(offsets);
+        return offsets;
+    }
+
+    // Fractal: octaves of smoothly interpolated random values, each half the wavelength and
+    // half the amplitude of the one before, scaled to the requested RMS
+    double wavelength = params.scale > 0.0 ? params.scale : 0.25;
+    double amplitude = 1.0;
+    for (int octave = 0; octave < params.octaves; ++octave, wavelength *= 0.5, amplitude *= 0.5) {
+        int cells = std::max(1, (int)std::ceil(length / wavelength));
+        std::vector<double> lattice(cells + 1);
+        for (double& v : lattice)
+            v = 2.0 * uniform01(rng) - 1.0;
         for (int i = 0; i < n; ++i) {
-            double t = (double)i / (n - 1);
-            offsets[i] -= start + (end - start) * t;
+            double f = (double)i / (n - 1) * cells;
+            int j = std::min((int)f, cells - 1);
+            double u = f - j;
+            u = u * u * u * (u * (u * 6.0 - 15.0) + 10.0); // smootherstep
+            offsets[i] += amplitude * (lattice[j] * (1.0 - u) + lattice[j + 1] * u);
         }
     }
+    pinEnds(offsets);
+    double sum = 0.0;
+    for (double v : offsets)
+        sum += v * v;
+    double actual = std::sqrt(sum / n);
+    if (actual > 0.0)
+        for (double& v : offsets)
+            v *= rms / actual;
     return offsets;
 }
 
@@ -265,7 +324,7 @@ void perturbCurve(Curve& curve, const GradientParams& params, std::mt19937_64& r
     const int perTile = params.samples > 0 ? params.samples - 1 : std::max(params.width, params.height);
     const int n = std::max(3, (int)std::lround(perTile * curve.length()) + 1);
 
-    curve.offsets = seamNoise(n, params.roughness * std::sqrt(curve.length()), params, rng);
+    curve.offsets = seamNoise(n, params.roughness * std::sqrt(curve.length()), curve.length(), params, rng);
 
     // Fade the noise out near the crossed edges
     for (int i = 0; i < n; ++i) {
@@ -436,6 +495,10 @@ std::vector<std::string> validateParams(GradientParams& params) {
         throw std::invalid_argument("samples must be 0 (automatic) or at least 3");
     if (params.waves < 1)
         throw std::invalid_argument("waves must be at least 1");
+    if (!(params.scale >= 0.0))
+        throw std::invalid_argument("scale must not be negative");
+    if (params.octaves < 1 || params.octaves > 16)
+        throw std::invalid_argument("octaves must be between 1 and 16");
 
     // Each corner pixel must be pure texture, otherwise the four tiles meeting at a corner can
     // disagree. That needs the blend to fit between the seam crossing and the tile corners.

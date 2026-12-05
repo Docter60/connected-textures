@@ -42,6 +42,8 @@ struct Settings {
     int samples = 0;
     CurveStyle curve = CurveStyle::Walk;
     int waves = 4;
+    Length scale{0.0, false};
+    int octaves = 4;
     DiagonalConnect diagonals = DiagonalConnect::Top;
     ColorSpace colorSpace = ColorSpace::Linear;
 };

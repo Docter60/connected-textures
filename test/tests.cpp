@@ -185,6 +185,9 @@ void testTilesAreSeamless() {
         {"off-centre seam", [](GradientParams& p) { p.seam = 0.3; p.blend = 0.12; }, 64, 64},
         {"diagonals bottom", [](GradientParams& p) { p.diagonals = DiagonalConnect::Bottom; }, 64, 64},
         {"few samples", [](GradientParams& p) { p.samples = 5; }, 64, 64},
+        {"fractal", [](GradientParams& p) { p.style = CurveStyle::Fractal; }, 64, 64},
+        {"fractal coarse", [](GradientParams& p) { p.style = CurveStyle::Fractal; p.scale = 0.6; p.octaves = 2; }, 64, 64},
+        {"smooth walk", [](GradientParams& p) { p.scale = 0.1; p.roughness = 0.2; }, 64, 64},
     };
     for (const Case& c : cases) {
         for (uint64_t seed : {1ull, 2ull, 12345678901234ull}) {
@@ -301,6 +304,12 @@ void testValidateParams() {
     CHECK(throws<std::invalid_argument>([&] { validateParams(bad); }));
     bad = makeParams(64, 64);
     bad.samples = 2;
+    CHECK(throws<std::invalid_argument>([&] { validateParams(bad); }));
+    bad = makeParams(64, 64);
+    bad.octaves = 0;
+    CHECK(throws<std::invalid_argument>([&] { validateParams(bad); }));
+    bad = makeParams(64, 64);
+    bad.scale = -0.1;
     CHECK(throws<std::invalid_argument>([&] { validateParams(bad); }));
 }
 
@@ -482,6 +491,10 @@ void testSettings() {
     CHECK(s.diagonals == DiagonalConnect::Bottom);
     applySetting(s, "colorspace", "srgb");
     CHECK(s.colorSpace == ColorSpace::Srgb);
+    applySetting(s, "curve", "fractal");
+    applySetting(s, "scale", "12px");
+    applySetting(s, "octaves", "3");
+    CHECK(s.curve == CurveStyle::Fractal && s.scale.pixels && s.scale.value == 12.0 && s.octaves == 3);
     CHECK(throws<std::invalid_argument>([&] { applySetting(s, "seam", "abc"); }));
     CHECK(throws<std::invalid_argument>([&] { applySetting(s, "seam", "0.3x"); }));
     CHECK(throws<std::invalid_argument>([&] { applySetting(s, "curve", "zigzag"); }));
@@ -533,13 +546,14 @@ void testSettings() {
     applySetting(original, "blend", "5px");
     applySetting(original, "curve", "wave");
     applySetting(original, "waves", "6");
+    applySetting(original, "scale", "0.2");
     fs::path written = tempFile("written.txt");
     writeSettingsFile(original, written);
     Settings reloaded;
     loadSettingsFile(reloaded, written);
     CHECK(reloaded.seam.value == 0.35 && !reloaded.seam.pixels);
     CHECK(reloaded.blend.value == 5.0 && reloaded.blend.pixels);
-    CHECK(reloaded.curve == CurveStyle::Wave && reloaded.waves == 6);
+    CHECK(reloaded.curve == CurveStyle::Wave && reloaded.waves == 6 && reloaded.scale.value == 0.2);
     fs::remove(written);
 }
 

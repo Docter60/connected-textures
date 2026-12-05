@@ -65,11 +65,21 @@ std::string formatLength(const Length& length) {
     return formatNumber(length.value) + (length.pixels ? "px" : "");
 }
 
+
+const char* curveName(CurveStyle style) {
+    switch (style) {
+    case CurveStyle::Wave: return "wave";
+    case CurveStyle::Fractal: return "fractal";
+    default: return "walk";
+    }
+}
+
 } // namespace
 
 
 bool isSettingKey(const std::string& key) {
-    static const char* keys[] = {"seam", "blend", "roughness", "samples", "curve", "waves", "diagonals", "colorspace",
+    static const char* keys[] = {"seam", "blend", "roughness", "samples", "curve", "waves", "scale", "octaves",
+                                 "diagonals", "colorspace",
                                  "seamHeight", "steepness", "variance", "sampleCount"};
     return std::find(std::begin(keys), std::end(keys), key) != std::end(keys);
 }
@@ -99,10 +109,16 @@ void applySetting(Settings& settings, const std::string& key, const std::string&
             settings.curve = CurveStyle::Walk;
         else if (v == "wave")
             settings.curve = CurveStyle::Wave;
+        else if (v == "fractal")
+            settings.curve = CurveStyle::Fractal;
         else
-            throw std::invalid_argument("curve must be \"walk\" or \"wave\", not \"" + value + "\"");
+            throw std::invalid_argument("curve must be \"walk\", \"wave\" or \"fractal\", not \"" + value + "\"");
     } else if (key == "waves") {
         settings.waves = parseNumber<int>(key, value);
+    } else if (key == "scale") {
+        settings.scale = parseLength(key, value, false);
+    } else if (key == "octaves") {
+        settings.octaves = parseNumber<int>(key, value);
     } else if (key == "diagonals") {
         std::string v = lower(value);
         if (v == "top")
@@ -169,11 +185,19 @@ void writeSettingsFile(const Settings& settings, const fs::path& path) {
                "roughness = " << formatNumber(settings.roughness) << "\n";
     }
     out << "\n"
-           "# Seam shape: walk (jagged random walk) or wave (smooth summed sine waves)\n"
-           "curve = " << (settings.curve == CurveStyle::Walk ? "walk" : "wave") << "\n"
+           "# Seam shape: walk (jagged random walk), wave (smooth summed sine waves) or fractal\n"
+           "# (layered smooth noise)\n"
+           "curve = " << curveName(settings.curve) << "\n"
            "\n"
            "# Number of sine waves for curve = wave\n"
            "waves = " << settings.waves << "\n"
+           "\n"
+           "# Size of the wiggles: walk = distance between random steps (0 = every pixel),\n"
+           "# fractal = largest wavelength (0 = a quarter tile)\n"
+           "scale = " << formatLength(settings.scale) << "\n"
+           "\n"
+           "# Number of noise layers for curve = fractal\n"
+           "octaves = " << settings.octaves << "\n"
            "\n"
            "# Seam samples across one tile; 0 uses one per pixel\n"
            "samples = " << settings.samples << "\n"
@@ -203,6 +227,8 @@ GradientParams resolveSettings(const Settings& settings, int width, int height, 
     params.samples = settings.samples;
     params.style = settings.curve;
     params.waves = settings.waves;
+    params.scale = settings.scale.fraction(tileSize);
+    params.octaves = settings.octaves;
     params.diagonals = settings.diagonals;
     if (settings.roughnessIsLegacyVariance) {
         // The original walk moved 0.5 * variance pixels per sample

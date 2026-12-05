@@ -33,8 +33,9 @@ constexpr int TILE_COUNT = 16;
 
 /** How the random seam is shaped */
 enum class CurveStyle {
-    Walk, ///< random walk: jagged, like the original program
-    Wave, ///< a few summed sine waves: smooth and rolling
+    Walk,    ///< random walk: jagged, like the original program
+    Wave,    ///< a few summed sine waves: smooth and rolling
+    Fractal, ///< layered smooth noise: large bends with finer detail on top
 };
 
 /** For the two diagonal tiles, which texture stays connected across the tile */
@@ -57,6 +58,13 @@ struct GradientParams {
     int samples = 0;          ///< seam samples across one tile length; 0 picks one per pixel
     CurveStyle style = CurveStyle::Walk;
     int waves = 4;            ///< number of sine waves summed for CurveStyle::Wave
+    /**
+     * Size of the seam's wiggles. Walk: distance between random steps, with smooth curves in
+     * between (0 = a step every sample). Fractal: wavelength of the largest layer (0 = a quarter
+     * tile). Not used by Wave, whose wiggles are set by `waves`.
+     */
+    double scale = 0.0;
+    int octaves = 4;          ///< number of noise layers for CurveStyle::Fractal, each half the size
     DiagonalConnect diagonals = DiagonalConnect::Top;
     /** For testing: compute seam distances by brute force instead of the fast method */
     bool referenceDistance = false;
