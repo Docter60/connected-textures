@@ -153,6 +153,30 @@ void writeExports(const ct::CliOptions& options, const ct::TileSet& set, int she
         fs::path file = target(options.json);
         writeText(file, ct::sheetJson(set, options.layout, info));
     }
+
+    // Runtime shaders, and a Godot tile set for the mask sheet they draw with
+    const fs::path mask = appendToStem(output, "_mask");
+    if (!options.godotShader.empty()) {
+        fs::path file = target(options.godotShader);
+        writeText(file, ct::godotShader(set, info));
+        if (!options.godot.empty()) {
+            fs::path tres = appendToStem(withSuffix(options.godot, sheet, options.count), "_mask");
+            info.image = ct::relativeImagePath(tres, mask);
+            writeText(tres, ct::godotTileset(set, options.layout, info));
+        }
+    }
+    if (!options.gmShader.empty()) {
+        fs::path base = withSuffix(options.gmShader, sheet, options.count);
+        base.replace_extension();
+        const ct::GameMakerShader shader = ct::gameMakerShader(set, info, base.filename().string());
+        writeText(fs::path(base).concat(".vsh"), shader.vertex);
+        writeText(fs::path(base).concat(".fsh"), shader.fragment);
+        writeText(fs::path(base).concat("_setup.gml"), shader.setup);
+    }
+    if (!options.glsl.empty()) {
+        fs::path file = target(options.glsl);
+        writeText(file, ct::glslShader(set, info));
+    }
 }
 
 
@@ -347,6 +371,14 @@ int run(int argc, char* argv[]) {
         throw ct::UsageError("--gml1 places blob and path tiles of a single variant");
     if (settings.padding > 0 && (options.layout == ct::Layout::RpgMaker || options.layout == ct::Layout::RpgMakerXp))
         throw ct::UsageError("RPG Maker autotiles cannot have padding");
+    const bool shaders = !options.godotShader.empty() || !options.gmShader.empty() || !options.glsl.empty();
+    if (shaders) {
+        if (options.layout == ct::Layout::RpgMaker || options.layout == ct::Layout::RpgMakerXp)
+            throw ct::UsageError("RPG Maker layouts are drawn by RPG Maker itself, not by shaders");
+        options.mask = true; // the shaders draw with the mask sheet
+        if (layout.kind != ct::TileKind::Corner && terrainCount > 2)
+            throw ct::UsageError("Runtime shaders need corner tiles, or blob and path tiles of two terrains");
+    }
     if (options.mask && terrainCount > 5)
         throw ct::UsageError("--mask holds up to five terrains");
 

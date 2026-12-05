@@ -1588,6 +1588,68 @@ void testPalettes() {
 }
 
 
+void testShaders() {
+    const int size = 32;
+    TileSetInputs inputs;
+    inputs.terrains = {solidImage(size, size, {0}), solidImage(size, size, {100}), solidImage(size, size, {255})};
+    TileSetOptions options;
+    options.params = makeParams(size, size);
+    options.colorSpace = ColorSpace::Srgb;
+    options.crossings = 2;
+    const TileSet set = generateTileSet(inputs, options);
+    ExportInfo info;
+    info.terrainNames = {"water", "sand", "grass"};
+
+    // What the shaders compute from the mask sheet is the colour sheet: mix upwards by channel
+    const Image colors = composeSheet(set, Layout::Dual, 0), mask = composeSheet(set, Layout::Dual, MASK_LAYER);
+    CHECK(mask.channels == 3 && mask.width == colors.width);
+    int worst = 0;
+    for (int y = 0; y < mask.height; ++y) {
+        for (int x = 0; x < mask.width; ++x) {
+            double color = 0.0;
+            const double values[3] = {0.0, 100.0, 255.0};
+            for (int t = 1; t < 3; ++t) {
+                const double m = mask.sample(x, y, t - 1) / 65535.0;
+                color = color * (1.0 - m) + values[t] * m;
+            }
+            worst = std::max(worst, std::abs((int)std::lround(color) - (int)colors.at(x, y)[0]));
+        }
+    }
+    CHECK_MSG(worst <= 1, "shader mix differs from the sheet by " << worst);
+
+    const std::string godot = godotShader(set, info);
+    CHECK(balanced(godot) && godot.find("shader_type canvas_item;") != std::string::npos);
+    CHECK(godot.find("uniform sampler2D terrain_2 : source_color, repeat_enable") != std::string::npos);
+    CHECK(godot.find("color = mix(color, color_1, mask.r);\n\tcolor = mix(color, color_2, mask.g);") != std::string::npos);
+    CHECK(godot.find("terrain_3") == std::string::npos && godot.find("\n    ") == std::string::npos);
+
+    const GameMakerShader gm = gameMakerShader(set, info, "shd_terrain");
+    CHECK(balanced(gm.vertex) && balanced(gm.fragment) && balanced(gm.setup));
+    for (const char* varying : {"varying vec2 v_vTexcoord;", "varying vec4 v_vColour;", "varying vec2 v_vWorld;"})
+        CHECK(gm.vertex.find(varying) != std::string::npos && gm.fragment.find(varying) != std::string::npos);
+    CHECK(gm.fragment.find("uniform sampler2D u_terrain2;") != std::string::npos &&
+          gm.fragment.find("mask.g);") != std::string::npos && gm.fragment.find("u_terrain3") == std::string::npos);
+    CHECK(gm.setup.find("function shd_terrain_set(_sprites, _scale = 1)") != std::string::npos &&
+          gm.setup.find("_t < 3;") != std::string::npos);
+
+    const std::string glsl = glslShader(set, info);
+    CHECK(balanced(glsl) && glsl.find("#version 330 core") != std::string::npos && glsl.find("mask.g);") != std::string::npos);
+
+    // Layered sets and more than five terrains cannot be drawn this way
+    options.kind = TileKind::Blob;
+    options.crossings = 1;
+    const TileSet layered = generateTileSet(inputs, options);
+    CHECK(throws<std::invalid_argument>([&] { godotShader(layered, info); }));
+    options.kind = TileKind::Corner;
+    for (int t = 0; t < 3; ++t)
+        inputs.terrains.push_back(solidImage(size, size, {(unsigned char)(30 * t)}));
+    options.crossings = 1;
+    options.params.blend = 0.0;
+    const TileSet six = generateTileSet(inputs, options);
+    CHECK(throws<std::invalid_argument>([&] { glslShader(six, info); }));
+}
+
+
 void testRenderedMapIsSeamless() {
     const int size = 32;
     Image white = solidImage(size, size, {255}), black = solidImage(size, size, {0});
@@ -1975,6 +2037,7 @@ int main() {
         {"patches", testPatches},
         {"tile seeds", testTileSeeds},
         {"palettes", testPalettes},
+        {"shaders", testShaders},
         {"image round trip", testImageRoundTrip},
         {"png formats", testPngFormats},
         {"convert image", testConvertImage},

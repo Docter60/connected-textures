@@ -210,6 +210,10 @@ if(BUILD_TESTING)
              COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/palette.png --colors 16 --split --preview ${CT_TEST_OUT}/palette_preview.png)
     add_test(NAME cli_rejects_palette_and_colors
              COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/x.png --colors 16 --palette ${CMAKE_CURRENT_SOURCE_DIR}/test/white128.png)
+    add_test(NAME cli_shaders
+             COMMAND ct ${CT_TEST_TERRAINS} -o ${CT_TEST_OUT}/shaders.png --godot ${CT_TEST_OUT}/shaders.tres
+                     --godot-shader ${CT_TEST_OUT}/shaders.gdshader --gm-shader ${CT_TEST_OUT}/shd_terrain
+                     --glsl ${CT_TEST_OUT}/shaders.frag)
     add_test(NAME cli_rejects_gdscript_for_blob
              COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/x.png --layout blob --gdscript ${CT_TEST_OUT}/x.gd)
     add_test(NAME cli_terrains

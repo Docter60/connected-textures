@@ -63,4 +63,41 @@ std::string gmlScript(const TileSet& set, Layout layout, const std::string& pref
  */
 std::string gml1Script(const TileSet& set, Layout layout, const std::string& scriptName, int padding = 0);
 
+
+/*
+ * Runtime shaders: draw the tile map with the mask sheet (--mask) as its tiles, and the shader
+ * mixes the terrains' textures in world space by the mask, so textures can be any size, animated
+ * or swapped while the game runs. For sets that are not layered, with up to five terrains.
+ */
+
+/**
+ * A Godot 4 canvas_item shader (.gdshader) for a TileMapLayer whose tile set uses the mask sheet
+ *
+ * @throws std::invalid_argument for layered sets or more than five terrains
+ */
+std::string godotShader(const TileSet& set, const ExportInfo& info);
+
+/** A GameMaker shader: vertex and fragment code, and GML that sets it up for drawing */
+struct GameMakerShader {
+    std::string vertex;   ///< for the shader's .vsh
+    std::string fragment; ///< for the shader's .fsh
+    std::string setup;    ///< GML functions that set the textures and draw a tile map with it
+};
+
+/**
+ * A GameMaker shader (GLSL ES) for drawing a tile map whose tile set uses the mask sheet
+ *
+ * @param name the shader resource's name
+ * @throws std::invalid_argument for layered sets or more than five terrains
+ */
+GameMakerShader gameMakerShader(const TileSet& set, const ExportInfo& info, const std::string& name);
+
+/**
+ * A GLSL fragment shader (version 330) for your own engine: samples the mask sheet and mixes
+ * world-space terrain textures
+ *
+ * @throws std::invalid_argument for layered sets or more than five terrains
+ */
+std::string glslShader(const TileSet& set, const ExportInfo& info);
+
 } // namespace ct

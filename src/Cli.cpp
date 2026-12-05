@@ -76,6 +76,12 @@ void printUsage(std::ostream& out) {
            "                           ds_grid of terrains, for code-generated maps\n"
            "      --gml1 <path.gml>    GameMaker 1 script that places tiles from a ds_grid\n"
            "      --json <path.json>   description of every tile in the sheet, for your own code\n"
+           "Runtime shaders, which mix the textures in the game by the mask sheet (written too):\n"
+           "      --godot-shader <path.gdshader>\n"
+           "                           Godot 4 shader for a TileMapLayer (with --godot, also writes\n"
+           "                           a TileSet for the mask sheet, <path>_mask.tres)\n"
+           "      --gm-shader <path>   GameMaker shader: <path>.vsh, <path>.fsh and <path>_setup.gml\n"
+           "      --glsl <path.frag>   GLSL 3.30 fragment shader for your own engine\n"
            "\n"
            "      --write-settings <path>\n"
            "                           save the effective settings to a file\n"
@@ -296,6 +302,12 @@ CliOptions parseCommandLine(int argc, const char* const argv[]) {
             options.gml1 = value();
         } else if (name == "gdscript") {
             options.gdscript = value();
+        } else if (name == "godot-shader") {
+            options.godotShader = value();
+        } else if (name == "gm-shader") {
+            options.gmShader = value();
+        } else if (name == "glsl") {
+            options.glsl = value();
         } else if (name == "top-height") {
             options.topHeight = value();
         } else if (name == "bottom-height") {

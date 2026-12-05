@@ -64,6 +64,9 @@ struct CliOptions {
     fs::path gml;       ///< GameMaker Studio 2.3+ script to write
     fs::path gml1;      ///< GameMaker 1 script to write
     fs::path gdscript;  ///< Godot dual-grid script to write
+    fs::path godotShader; ///< Godot runtime shader to write
+    fs::path gmShader;    ///< GameMaker runtime shader to write (.vsh, .fsh and setup GML)
+    fs::path glsl;        ///< GLSL runtime shader to write
     fs::path json;      ///< sheet description to write
     fs::path edgeTexture;  ///< texture for the band along the seams
     fs::path cliffTexture; ///< texture for cliff walls
