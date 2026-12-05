@@ -21,6 +21,7 @@
 
 #include "Cli.h"
 #include "Export.h"
+#include "Scripts.h"
 #include "Image.h"
 #include "Settings.h"
 #include "TileGradient.h"
@@ -604,7 +605,7 @@ void testExports() {
     CHECK(tres.find("1:0/0/terrains_peering_bit/top_left_corner = 0") != std::string::npos);  // mask 1
     CHECK(tres.find("1:0/0/terrains_peering_bit/top_right_corner = 1") != std::string::npos);
     CHECK(throws<std::invalid_argument>([&] { gameMakerAutoTile(corner, Layout::Dual, info); }));
-    CHECK(throws<std::invalid_argument>([&] { gml1Script(corner, Layout::Dual, "s"); }));
+    CHECK(gml1Script(corner, Layout::Dual, "s").find("tile_add(") != std::string::npos);
 
     options.variants = 1;
     options.kind = TileKind::Blob;
@@ -971,6 +972,162 @@ void testPadding() {
     std::string godot = godotTileset(set, Layout::Dual, info);
     CHECK(godot.find("margins = Vector2i(3, 3)") != std::string::npos && godot.find("separation = Vector2i(6, 6)") != std::string::npos);
     CHECK(sheetJson(set, Layout::Dual, info).find("\"x\": 25, \"y\": 3,") != std::string::npos); // tile 1
+}
+
+
+/** The GML scripts' pick function, in C++ */
+int gmlPick(long long x, long long y, long long salt, long long seed, int count) {
+    if (count <= 1)
+        return 0;
+    long long h = (x * 92821 + y * 68917 + (salt + seed * 4) * 51787 + 12345) % 2147483647;
+    h = h * 48271 % 2147483647;
+    h = h * 48271 % 2147483647;
+    return (int)(h % count);
+}
+
+
+/** The numbers in the first "[...]" after `marker` in a script */
+std::vector<int> scriptArray(const std::string& script, const std::string& marker) {
+    size_t start = script.find('[', script.find(marker)) + 1, end = script.find(']', start);
+    std::vector<int> values;
+    std::istringstream in(script.substr(start, end - start));
+    std::string item;
+    while (std::getline(in, item, ','))
+        values.push_back(std::stoi(item));
+    return values;
+}
+
+
+/** Whether (), [] and {} pair up outside strings */
+bool balanced(const std::string& code) {
+    std::string stack;
+    bool inString = false;
+    for (char c : code) {
+        if (c == '"')
+            inString = !inString;
+        if (inString)
+            continue;
+        if (c == '(' || c == '[' || c == '{')
+            stack += c;
+        else if (c == ')' || c == ']' || c == '}') {
+            char open = c == ')' ? '(' : c == ']' ? '[' : '{';
+            if (stack.empty() || stack.back() != open)
+                return false;
+            stack.pop_back();
+        }
+    }
+    return stack.empty();
+}
+
+
+void testScripts() {
+    const int size = 16;
+    TileSetInputs inputs;
+    inputs.terrains = {solidImage(size, size, {0}), solidImage(size, size, {128}), solidImage(size, size, {255})};
+    TileSetOptions options;
+    options.params = makeParams(size, size);
+    options.params.spread = 0.1;
+    options.crossings = 2;
+    options.variants = 2;
+    TileSet set = generateTileSet(inputs, options);
+    ExportInfo info;
+    info.image = "terrain.png";
+    info.terrainNames = {"water", "sand", "grass"};
+
+    // The placement table finds every tile from its corners and crossings
+    const CornerPlacement placement = cornerPlacement(set, Layout::Dual);
+    const std::vector<SheetCell> cells = sheetCells(set, Layout::Dual);
+    int columns, rows;
+    sheetSize(set, Layout::Dual, columns, rows);
+    bool tableFinds = true;
+    for (int id : set.ids) {
+        CornerTile tile = set.cornerTile(id);
+        int tileIndex = placement.base[tile.corners[0] + 3 * (tile.corners[1] + 3 * (tile.corners[2] + 3 * tile.corners[3]))];
+        for (int e = 0, digit = 1; e < 4; ++e) {
+            const int ends[4][2] = {{0, 1}, {1, 3}, {2, 3}, {0, 2}};
+            if (tile.corners[ends[e][0]] != tile.corners[ends[e][1]]) {
+                tileIndex += tile.edges[e] * digit;
+                digit *= 2;
+            }
+        }
+        bool found = false;
+        for (const SheetCell& cell : cells)
+            found = found || (cell.id == id && cell.variant == 0 && cell.column == placement.columns[tileIndex] &&
+                              cell.row == placement.rows[tileIndex]);
+        tableFinds = tableFinds && found;
+    }
+    CHECK(tableFinds);
+
+    // The GML function, run in C++ on a grid: every tile it draws must fit its corners and its
+    // neighbours' crossings, and the tables in the script text must be the placement table
+    const std::string gml = gmlScript(set, Layout::Dual, "terrain", info);
+    CHECK(balanced(gml) && gml.find("function terrain_place(_tilemap, _grid, _seed = 0)") != std::string::npos);
+    CHECK(scriptArray(gml, "static _base") == placement.base);
+    CHECK(gml.find("(_x * 92821 + _y * 68917 + (_salt + _seed * 4) * 51787 + 12345) mod 2147483647") != std::string::npos);
+    CHECK(gml.find("GameMaker keeps tile 0 of a tile set empty") != std::string::npos);
+    CHECK(gml.find("terrain_pick(_i + 1, _j, 2, _seed, _crossings)") != std::string::npos);
+    const std::vector<int> tileIndices = scriptArray(gml, "static _tiles");
+    const std::vector<std::string> grid = randomGrid(9, 7, 3, 4);
+    bool drawsRightTiles = true;
+    for (int j = 0; j + 1 < 7; ++j) {
+        for (int i = 0; i + 1 < 9; ++i) {
+            int c[4] = {grid[j][i] - '0', grid[j][i + 1] - '0', grid[j + 1][i] - '0', grid[j + 1][i + 1] - '0'};
+            int tile = placement.base[c[0] + 3 * (c[1] + 3 * (c[2] + 3 * c[3]))];
+            CornerTile expected;
+            std::copy(c, c + 4, expected.corners);
+            const int keys[4][3] = {{i, j, 1}, {i + 1, j, 2}, {i, j + 1, 1}, {i, j, 2}};
+            const int ends[4][2] = {{0, 1}, {1, 3}, {2, 3}, {0, 2}};
+            for (int e = 0, digit = 1; e < 4; ++e) {
+                if (c[ends[e][0]] != c[ends[e][1]]) {
+                    int choice = gmlPick(keys[e][0], keys[e][1], keys[e][2], 0, 2);
+                    expected.edges[e] = choice;
+                    tile += choice * digit;
+                    digit *= 2;
+                }
+            }
+            const int variant = gmlPick(i, j, 3, 0, 2);
+            const int index = tileIndices[tile] + variant * placement.blockColumns;
+            const SheetCell* drawn = nullptr;
+            for (const SheetCell& cell : cells)
+                if (cell.row * columns + cell.column == index)
+                    drawn = &cell;
+            drawsRightTiles = drawsRightTiles && drawn && drawn->id == set.cornerId(expected) && drawn->variant == variant;
+        }
+    }
+    CHECK(drawsRightTiles);
+
+    // GameMaker 1: the same tables, packed into strings
+    const std::string gml1 = gml1Script(set, Layout::Dual, "place_terrain", 2);
+    CHECK(balanced(gml1) && gml1.find("tile_add(bg, 2 + (cell mod " + std::to_string(columns) + ") * 20") != std::string::npos);
+    size_t start = gml1.find("base = \"") + 8;
+    std::string base = gml1.substr(start, gml1.find('"', start) - start);
+    bool decodes = base.size() == placement.base.size() * 3;
+    for (size_t k = 0; decodes && k < placement.base.size(); ++k)
+        decodes = (base[3 * k] - 48) * 1936 + (base[3 * k + 1] - 48) * 44 + base[3 * k + 2] - 49 == placement.base[k];
+    CHECK(decodes);
+    CHECK(base.find_first_of("\"\\") == std::string::npos);
+
+    // Godot: a TileMapLayer script with the same tables, indented with tabs
+    const std::string gd = godotScript(set, Layout::Dual, info);
+    CHECK(balanced(gd) && gd.rfind("@tool\nextends TileMapLayer\n", 0) == 0);
+    CHECK(scriptArray(gd, "const BASE") == placement.base);
+    CHECK(gd.find("const PLAIN := [Vector2i(0, 0), Vector2i(4, 4), Vector2i(8, 8)]") == std::string::npos ||
+          placement.columns.size() > 0);
+    CHECK(gd.find("\n    ") == std::string::npos);
+    CHECK(countOf(gd, "Vector2i(") >= (int)set.ids.size());
+
+    // Blob tiles: GameMaker 2 places layered sets one terrain at a time
+    options.kind = TileKind::Blob;
+    options.crossings = 1;
+    options.variants = 1;
+    options.params.spread = 0.0;
+    TileSet layered = generateTileSet(inputs, options);
+    const std::string blobGml = gmlScript(layered, Layout::GameMaker, "terrain", info);
+    CHECK(balanced(blobGml) && blobGml.find("_terrain = 1, _seed = 0") != std::string::npos);
+    const std::vector<int> lookup = scriptArray(blobGml, "static _lookup");
+    CHECK(lookup.size() == 512 && lookup[255] == 8 && lookup[256 + 255] == 8 + 48); // first slot of each terrain
+    CHECK(throws<std::invalid_argument>([&] { godotScript(layered, Layout::GameMaker, info); }));
+    CHECK(throws<std::invalid_argument>([&] { gml1Script(layered, Layout::GameMaker, "s"); }));
 }
 
 
@@ -1343,6 +1500,7 @@ int main() {
         {"rendered map is seamless", testRenderedMapIsSeamless},
         {"terrains and crossings", testTerrainsAndCrossings},
         {"padding", testPadding},
+        {"scripts", testScripts},
         {"image round trip", testImageRoundTrip},
         {"png formats", testPngFormats},
         {"convert image", testConvertImage},

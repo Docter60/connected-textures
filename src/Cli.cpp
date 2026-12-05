@@ -62,8 +62,11 @@ void printUsage(std::ostream& out) {
            "      --godot <path.tres>  Godot 4 TileSet with a terrain set\n"
            "      --gamemaker <path.txt>\n"
            "                           GameMaker auto tile setup (gamemaker and gamemaker16 layouts)\n"
-           "      --gml <path.gml>     GameMaker 1 script that places tiles from a ds_grid\n"
-           "                           (blob and gamemaker layouts)\n"
+           "      --gdscript <path.gd> Godot 4 script for a TileMapLayer that draws corner tiles\n"
+           "                           as a dual grid over a layer you paint terrains on\n"
+           "      --gml <path.gml>     GameMaker Studio 2.3+ functions that fill a tile map from a\n"
+           "                           ds_grid of terrains, for code-generated maps\n"
+           "      --gml1 <path.gml>    GameMaker 1 script that places tiles from a ds_grid\n"
            "      --json <path.json>   description of every tile in the sheet, for your own code\n"
            "\n"
            "      --write-settings <path>\n"
@@ -245,6 +248,10 @@ CliOptions parseCommandLine(int argc, const char* const argv[]) {
             options.gameMaker = value();
         } else if (name == "gml") {
             options.gml = value();
+        } else if (name == "gml1") {
+            options.gml1 = value();
+        } else if (name == "gdscript") {
+            options.gdscript = value();
         } else if (name == "top-height") {
             options.topHeight = value();
         } else if (name == "bottom-height") {

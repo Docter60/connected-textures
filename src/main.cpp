@@ -17,6 +17,7 @@
 
 #include "Cli.h"
 #include "Export.h"
+#include "Scripts.h"
 #include "Image.h"
 #include "Settings.h"
 #include "TileGradient.h"
@@ -137,7 +138,15 @@ void writeExports(const ct::CliOptions& options, const ct::TileSet& set, int she
     }
     if (!options.gml.empty()) {
         fs::path file = target(options.gml);
+        writeText(file, ct::gmlScript(set, options.layout, file.stem().string(), info));
+    }
+    if (!options.gml1.empty()) {
+        fs::path file = target(options.gml1);
         writeText(file, ct::gml1Script(set, options.layout, file.stem().string(), padding));
+    }
+    if (!options.gdscript.empty()) {
+        fs::path file = target(options.gdscript);
+        writeText(file, ct::godotScript(set, options.layout, info));
     }
     if (!options.json.empty()) {
         fs::path file = target(options.json);
@@ -323,10 +332,15 @@ int run(int argc, char* argv[]) {
         throw ct::UsageError("The " + layoutName + " layout cannot hold several crossings per edge; use dual");
     if (!options.gameMaker.empty() && options.layout != ct::Layout::GameMaker && options.layout != ct::Layout::GameMaker16)
         throw ct::UsageError("--gamemaker needs --layout gamemaker or gamemaker16");
-    if (!options.gml.empty() && options.layout != ct::Layout::Blob && options.layout != ct::Layout::GameMaker)
-        throw ct::UsageError("--gml needs --layout blob or gamemaker");
-    if (!options.gml.empty() && (options.variants > 1 || settings.frames > 1 || terrainCount > 2))
-        throw ct::UsageError("--gml uses a single variant and frame of two terrains");
+    const bool rpgMaker = options.layout == ct::Layout::RpgMaker || options.layout == ct::Layout::RpgMakerXp;
+    if ((!options.gml.empty() || !options.gml1.empty() || !options.gdscript.empty()) && rpgMaker)
+        throw ct::UsageError("RPG Maker layouts are placed by RPG Maker itself, not by scripts");
+    if (!options.gdscript.empty() && layout.kind != ct::TileKind::Corner)
+        throw ct::UsageError("--gdscript is for corner layouts (dual, legacy, gamemaker16); blob layouts use Godot's terrains");
+    if (!options.gml1.empty() && (settings.frames > 1 || (layout.kind == ct::TileKind::Blob && terrainCount > 2)))
+        throw ct::UsageError("--gml1 places still tiles, and blob tiles of two terrains only");
+    if (!options.gml1.empty() && layout.kind == ct::TileKind::Blob && options.variants > 1)
+        throw ct::UsageError("--gml1 places blob tiles of a single variant");
     if (settings.padding > 0 && (options.layout == ct::Layout::RpgMaker || options.layout == ct::Layout::RpgMakerXp))
         throw ct::UsageError("RPG Maker autotiles cannot have padding");
     if (options.mask && terrainCount > 5)

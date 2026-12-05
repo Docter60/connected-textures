@@ -54,6 +54,7 @@ add_library(ct_core STATIC
     src/Blend.cpp
     src/Cli.cpp
     src/Export.cpp
+    src/Scripts.cpp
     src/Image.cpp
     src/Settings.cpp
     src/TileGradient.cpp
@@ -184,8 +185,13 @@ if(BUILD_TESTING)
     add_test(NAME cli_exports_gamemaker
              COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/export_gm.png --layout gamemaker
                      --tiled ${CT_TEST_OUT}/export_gm.tsx --godot ${CT_TEST_OUT}/export_gm.tres
-                     --gamemaker ${CT_TEST_OUT}/export_gm.txt --gml ${CT_TEST_OUT}/export_gm.gml)
-    add_test(NAME cli_rejects_gml_for_dual COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/x.png --gml ${CT_TEST_OUT}/x.gml)
+                     --gamemaker ${CT_TEST_OUT}/export_gm.txt --gml ${CT_TEST_OUT}/export_gm.gml
+                     --gml1 ${CT_TEST_OUT}/export_gm1.gml)
+    add_test(NAME cli_scripts
+             COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/scripts.png --crossings 2 --variants 2
+                     --gdscript ${CT_TEST_OUT}/scripts.gd --gml ${CT_TEST_OUT}/scripts.gml --gml1 ${CT_TEST_OUT}/scripts1.gml)
+    add_test(NAME cli_rejects_gdscript_for_blob
+             COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/x.png --layout blob --gdscript ${CT_TEST_OUT}/x.gd)
     set(CT_TEST_TERRAINS --terrain ${CMAKE_CURRENT_SOURCE_DIR}/test/black128.png --terrain none
                          --terrain ${CMAKE_CURRENT_SOURCE_DIR}/test/white128.png)
     add_test(NAME cli_terrains
@@ -207,6 +213,6 @@ if(BUILD_TESTING)
     add_test(NAME cli_rejects_bad_setting COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/x.png --seam 1.5)
     set_tests_properties(cli_rejects_missing_image cli_rejects_unknown_option cli_rejects_bad_setting
                      cli_rejects_variants_for_legacy cli_rejects_variants_for_gamemaker
-                     cli_rejects_gml_for_dual cli_rejects_terrains_for_legacy cli_rejects_crossings_for_blob
+                     cli_rejects_gdscript_for_blob cli_rejects_terrains_for_legacy cli_rejects_crossings_for_blob
                          PROPERTIES WILL_FAIL TRUE)
 endif()

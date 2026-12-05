@@ -60,7 +60,9 @@ struct CliOptions {
     fs::path tiled;     ///< Tiled tile set to write
     fs::path godot;     ///< Godot TileSet resource to write
     fs::path gameMaker; ///< GameMaker auto tile instructions to write
-    fs::path gml;       ///< GameMaker 1 script to write
+    fs::path gml;       ///< GameMaker Studio 2.3+ script to write
+    fs::path gml1;      ///< GameMaker 1 script to write
+    fs::path gdscript;  ///< Godot dual-grid script to write
     fs::path json;      ///< sheet description to write
     fs::path topHeight;
     fs::path bottomHeight;

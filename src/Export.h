@@ -79,13 +79,4 @@ std::string gameMakerAutoTile(const TileSet& set, Layout layout, const ExportInf
 std::string sheetJson(const TileSet& set, Layout layout, const ExportInfo& info);
 
 
-/**
- * A GameMaker 1.x script (GML) that places tiles for a ds_grid of cells with tile_add, choosing
- * the blob tile for each cell from its neighbours. For the blob and gamemaker layouts.
- *
- * @param scriptName name of the script resource the code is meant for
- * @throws std::invalid_argument for other layouts
- */
-std::string gml1Script(const TileSet& set, Layout layout, const std::string& scriptName, int padding = 0);
-
 } // namespace ct
