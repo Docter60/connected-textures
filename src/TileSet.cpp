@@ -169,4 +169,47 @@ Image composeSheet(const TileArray& tiles, Layout layout) {
     return sheet;
 }
 
+
+Image renderMap(const TileArray& tiles, const std::vector<std::string>& corners) {
+    if (corners.size() < 2 || corners[0].size() < 2)
+        throw std::invalid_argument("renderMap: the corner grid must be at least 2x2");
+    for (const std::string& row : corners) {
+        if (row.size() != corners[0].size())
+            throw std::invalid_argument("renderMap: corner rows must all be the same length");
+    }
+
+    auto isTop = [&](size_t column, size_t row) {
+        char c = corners[row][column];
+        return c != '.' && c != ' ';
+    };
+
+    const int w = tiles[0].width, h = tiles[0].height;
+    const size_t columns = corners[0].size() - 1, rows = corners.size() - 1;
+    Image map(w * (int)columns, h * (int)rows, tiles[0].channels);
+    for (size_t row = 0; row < rows; ++row) {
+        for (size_t column = 0; column < columns; ++column) {
+            unsigned mask = (isTop(column, row) ? CORNER_TL : 0u) | (isTop(column + 1, row) ? CORNER_TR : 0u) |
+                            (isTop(column, row + 1) ? CORNER_BL : 0u) | (isTop(column + 1, row + 1) ? CORNER_BR : 0u);
+            map.blit(tiles[mask], (int)column * w, (int)row * h);
+        }
+    }
+    return map;
+}
+
+
+Image renderPreview(const TileArray& tiles) {
+    static const std::vector<std::string> corners = {
+        ".............",
+        "..XXXXX......",
+        ".XXXXXXX..X..",
+        ".XX...XX.X...",
+        ".XX...XXX....",
+        ".XXXXXXX..XX.",
+        "..XXX.....XX.",
+        "...X.........",
+        ".............",
+    };
+    return renderMap(tiles, corners);
+}
+
 } // namespace ct

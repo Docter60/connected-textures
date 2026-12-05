@@ -7,6 +7,8 @@
 
 #include <array>
 #include <cstdint>
+#include <string>
+#include <vector>
 
 #include "Image.h"
 #include "TileGradient.h"
@@ -68,5 +70,21 @@ enum class Layout {
  * Arranges tiles in a sheet
  */
 Image composeSheet(const TileArray& tiles, Layout layout);
+
+
+/**
+ * Renders a map from a grid of corner materials. Each row is a string where 'X' (or any
+ * character other than '.' and ' ') marks a top-texture corner. A grid of C x R corners gives
+ * (C - 1) x (R - 1) tiles, each picked by the four corners around it.
+ *
+ * @throws std::invalid_argument if the rows are not all the same length or the grid is smaller than 2x2
+ */
+Image renderMap(const TileArray& tiles, const std::vector<std::string>& corners);
+
+
+/**
+ * Renders a small sample map (an island with a lake and diagonal connections) that uses every tile
+ */
+Image renderPreview(const TileArray& tiles);
 
 } // namespace ct

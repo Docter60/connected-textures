@@ -5,6 +5,7 @@
  */
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <filesystem>
 #include <iostream>
 #include <random>
@@ -24,6 +25,20 @@ namespace {
 
 constexpr int EXIT_RUNTIME_ERROR = 1;
 constexpr int EXIT_USAGE_ERROR = 2;
+
+
+/** path with text added before its extension: out.png -> out_02.png */
+fs::path appendToStem(const fs::path& path, const std::string& text) {
+    fs::path result = path;
+    result.replace_filename(path.stem().string() + text + path.extension().string());
+    return result;
+}
+
+
+/** The path for one of count variants; unchanged when there is only one */
+fs::path withSuffix(const fs::path& path, int variant, int count) {
+    return count == 1 ? path : appendToStem(path, "_" + std::to_string(variant));
+}
 
 
 uint64_t randomSeed() {
@@ -87,10 +102,35 @@ int run(int argc, char* argv[]) {
     for (const std::string& warning : warnings)
         std::cerr << "Warning: " << warning << std::endl;
 
-    uint64_t seed = options.seed ? *options.seed : randomSeed();
-    ct::TileArray tiles = ct::generateTiles(top, bottom, params, seed, settings.colorSpace);
-    ct::savePng(ct::composeSheet(tiles, options.layout), options.output);
-    std::cout << "Wrote " << options.output.string() << " (seed " << seed << ")" << std::endl;
+    if (!options.preview.empty()) {
+        fs::path previewDir = options.preview.parent_path();
+        if (!previewDir.empty() && !fs::is_directory(previewDir))
+            throw std::runtime_error("Preview directory " + previewDir.string() + " does not exist");
+    }
+
+    const uint64_t firstSeed = options.seed ? *options.seed : randomSeed();
+    for (int variant = 1; variant <= options.count; ++variant) {
+        const uint64_t seed = firstSeed + (uint64_t)(variant - 1);
+        const fs::path output = withSuffix(options.output, variant, options.count);
+        ct::TileArray tiles = ct::generateTiles(top, bottom, params, seed, settings.colorSpace);
+
+        ct::savePng(ct::composeSheet(tiles, options.layout), output);
+        std::cout << "Wrote " << output.string() << " (seed " << seed << ")" << std::endl;
+
+        if (options.split) {
+            for (int mask = 0; mask < ct::TILE_COUNT; ++mask) {
+                char suffix[8];
+                std::snprintf(suffix, sizeof suffix, "_%02d", mask);
+                ct::savePng(tiles[mask], appendToStem(output, suffix));
+            }
+            std::cout << "Wrote " << ct::TILE_COUNT << " tiles as " << appendToStem(output, "_<mask>").string() << std::endl;
+        }
+        if (!options.preview.empty()) {
+            fs::path preview = withSuffix(options.preview, variant, options.count);
+            ct::savePng(ct::renderPreview(tiles), preview);
+            std::cout << "Wrote preview " << preview.string() << std::endl;
+        }
+    }
     return 0;
 }
 

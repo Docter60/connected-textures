@@ -27,6 +27,10 @@ void printUsage(std::ostream& out) {
            "      --layout <dual|legacy>\n"
            "                           dual: all 16 tiles in a 4x4 grid by corner mask (default)\n"
            "                           legacy: the original 5x3 sheet (no diagonal tiles)\n"
+           "      --count <n>          generate n variants with consecutive seeds, written as\n"
+           "                           <output>_1.png, <output>_2.png, ...\n"
+           "      --split              also write each tile to its own file, <output>_<mask>.png\n"
+           "      --preview <path>     also render a sample map built from the tiles\n"
            "      --write-settings <path>\n"
            "                           save the effective settings to a file\n"
            "  -h, --help               show this help\n"
@@ -78,6 +82,12 @@ CliOptions parseCommandLine(int argc, const char* const argv[]) {
             options.help = true;
             continue;
         }
+        if (name == "split") {
+            if (inlineValue)
+                throw UsageError("--split does not take a value");
+            options.split = true;
+            continue;
+        }
 
         auto value = [&]() -> std::string {
             if (inlineValue)
@@ -105,6 +115,15 @@ CliOptions parseCommandLine(int argc, const char* const argv[]) {
                 options.layout = Layout::Legacy;
             else
                 throw UsageError("--layout must be \"dual\" or \"legacy\", not \"" + text + "\"");
+        } else if (name == "preview") {
+            options.preview = value();
+        } else if (name == "count") {
+            std::string text = value();
+            std::istringstream in(text);
+            int count;
+            if (!(in >> count) || !(in >> std::ws).eof() || count < 1)
+                throw UsageError("--count needs a whole number of at least 1, not \"" + text + "\"");
+            options.count = count;
         } else if (name == "seed") {
             std::string text = value();
             std::istringstream in(text);

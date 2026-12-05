@@ -38,6 +38,9 @@ struct CliOptions {
     fs::path writeSettings;
     std::optional<uint64_t> seed;
     Layout layout = Layout::Dual;
+    fs::path preview;
+    int count = 1;
+    bool split = false;
     bool help = false;
     /** Settings given as options, in command-line order, applied after the settings file */
     std::vector<std::pair<std::string, std::string>> settings;
