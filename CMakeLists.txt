@@ -218,6 +218,13 @@ if(BUILD_TESTING)
              COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/iso.png --isometric --layout blob --preview ${CT_TEST_OUT}/iso_preview.png
                      --godot ${CT_TEST_OUT}/iso.tres --tiled ${CT_TEST_OUT}/iso.tsx)
     add_test(NAME cli_rejects_isometric_gamemaker COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/x.png --isometric --layout gamemaker)
+    file(WRITE ${CT_TEST_OUT}/batch.txt
+         "# A manifest for the batch test\n"
+         "-t \"${CMAKE_CURRENT_SOURCE_DIR}/test/white128.png\" -b \"${CMAKE_CURRENT_SOURCE_DIR}/test/black128.png\" -o batch_a.png --seed 1\n"
+         "\n"
+         "-t \"${CMAKE_CURRENT_SOURCE_DIR}/test/white128.png\" -b \"${CMAKE_CURRENT_SOURCE_DIR}/test/black128.png\" -o 'batch b.png' --layout blob  # comment\n")
+    add_test(NAME cli_batch COMMAND ct --batch ${CT_TEST_OUT}/batch.txt --atlas ${CT_TEST_OUT}/atlas.png)
+    add_test(NAME cli_rejects_atlas_without_batch COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/x.png --atlas ${CT_TEST_OUT}/x_atlas.png)
     add_test(NAME cli_rejects_gdscript_for_blob
              COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/x.png --layout blob --gdscript ${CT_TEST_OUT}/x.gd)
     add_test(NAME cli_terrains
@@ -239,6 +246,7 @@ if(BUILD_TESTING)
     add_test(NAME cli_rejects_bad_setting COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/x.png --seam 1.5)
     set_tests_properties(cli_rejects_missing_image cli_rejects_unknown_option cli_rejects_bad_setting
                      cli_rejects_variants_for_legacy cli_rejects_variants_for_gamemaker
-                     cli_rejects_gdscript_for_blob cli_rejects_palette_and_colors cli_rejects_isometric_gamemaker cli_rejects_terrains_for_legacy cli_rejects_crossings_for_blob
+                     cli_rejects_gdscript_for_blob cli_rejects_palette_and_colors cli_rejects_isometric_gamemaker cli_rejects_atlas_without_batch
+                     cli_rejects_terrains_for_legacy cli_rejects_crossings_for_blob
                          PROPERTIES WILL_FAIL TRUE)
 endif()

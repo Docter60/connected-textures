@@ -74,6 +74,9 @@ struct CliOptions {
     fs::path palette;   ///< palette to snap the colours to
     int colors = 0;     ///< colours of a palette made from the sheet; 0 = none
     bool isometric = false; ///< project the tiles to isometric diamonds
+    bool watch = false;     ///< generate again whenever an input file changes
+    fs::path batch;         ///< manifest of command lines to run, one per line
+    fs::path atlas;         ///< with batch: pack all sheets into this image
     int isoWidth = 0;       ///< width of the diamonds; 0 = from the tile size
     fs::path topHeight;
     fs::path bottomHeight;

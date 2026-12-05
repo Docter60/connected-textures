@@ -87,6 +87,11 @@ void printUsage(std::ostream& out) {
            "      --gm-shader <path>   GameMaker shader: <path>.vsh, <path>.fsh and <path>_setup.gml\n"
            "      --glsl <path.frag>   GLSL 3.30 fragment shader for your own engine\n"
            "\n"
+           "      --watch              keep running, and generate again whenever an input changes\n"
+           "      --batch <manifest>   run every command line in the manifest (one per line,\n"
+           "                           without \"ct\"; paths relative to the manifest; # comments)\n"
+           "      --atlas <path.png>   with --batch: also pack every sheet into one image, with a\n"
+           "                           JSON index of where each went (<path>.json)\n"
            "      --write-settings <path>\n"
            "                           save the effective settings to a file\n"
            "  -h, --help               show this help\n"
@@ -239,10 +244,10 @@ CliOptions parseCommandLine(int argc, const char* const argv[]) {
             (name == "help" ? options.help : options.version) = true;
             continue;
         }
-        if (name == "split" || name == "mask" || name == "isometric") {
+        if (name == "split" || name == "mask" || name == "isometric" || name == "watch") {
             if (inlineValue)
                 throw UsageError("--" + name + " does not take a value");
-            (name == "split" ? options.split : name == "mask" ? options.mask : options.isometric) = true;
+            (name == "split" ? options.split : name == "mask" ? options.mask : name == "watch" ? options.watch : options.isometric) = true;
             continue;
         }
 
@@ -290,6 +295,10 @@ CliOptions parseCommandLine(int argc, const char* const argv[]) {
             if (!(in >> colors) || !(in >> std::ws).eof() || colors < 2 || colors > 256)
                 throw UsageError("--colors needs a whole number from 2 to 256, not \"" + text + "\"");
             options.colors = colors;
+        } else if (name == "batch") {
+            options.batch = value();
+        } else if (name == "atlas") {
+            options.atlas = value();
         } else if (name == "iso-width") {
             std::string text = value();
             std::istringstream in(text);

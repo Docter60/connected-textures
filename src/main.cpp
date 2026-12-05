@@ -4,6 +4,10 @@
  * Entry point of the connected textures program
  */
 #include <algorithm>
+#include <array>
+#include <cmath>
+#include <thread>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
@@ -198,17 +202,20 @@ std::vector<std::string> terrainNames(const std::vector<fs::path>& paths) {
 }
 
 
-int run(int argc, char* argv[]) {
-    ct::CliOptions options = ct::parseCommandLine(argc, argv);
-    if (options.help) {
-        ct::printUsage(std::cout);
-        return 0;
-    }
-    if (options.version) {
-        std::cout << "ct " << ct::version() << std::endl;
-        return 0;
-    }
+/** The settings file a run reads: the one given, or ./settings.txt if there is one */
+fs::path settingsFileOf(const ct::CliOptions& options) {
+    if (!options.settingsFile.empty())
+        return options.settingsFile;
+    return fs::exists("settings.txt") ? fs::path("settings.txt") : fs::path();
+}
 
+
+/**
+ * Generates what one command line asks for
+ *
+ * @param sheets receives the colour sheets written
+ */
+void generate(ct::CliOptions options, std::vector<fs::path>& sheets) {
     // Settings: defaults, then the settings file, then command-line options
     ct::Settings settings;
     fs::path settingsFile = options.settingsFile;
@@ -229,8 +236,8 @@ int run(int argc, char* argv[]) {
     if (!options.writeSettings.empty()) {
         ct::writeSettingsFile(settings, options.writeSettings);
         std::cout << "Wrote settings to " << options.writeSettings.string() << std::endl;
-        if (options.top.empty() && options.bottom.empty() && options.output.empty())
-            return 0;
+        if (options.top.empty() && options.bottom.empty() && options.output.empty() && options.terrains.empty())
+            return;
     }
 
     // Terrains, lowest first
@@ -450,8 +457,10 @@ int run(int argc, char* argv[]) {
 
         const std::vector<ct::SheetCell> cells = ct::sheetCells(set, options.layout);
         for (const auto& [layer, path] : layers) {
-            if (layer == 0)
+            if (layer == 0) {
                 saveColor(colorSheet, path);
+                sheets.push_back(path);
+            }
             else
                 ct::savePng(ct::composeSheet(set, options.layout, layer, settings.padding), path);
             std::cout << "Wrote " << path.string() << std::endl;
@@ -478,7 +487,267 @@ int run(int argc, char* argv[]) {
             std::cout << "Wrote preview " << preview.string() << std::endl;
         }
     }
-    return 0;
+}
+
+
+/** Every input file of a command line, for --watch */
+std::vector<fs::path> inputFiles(const ct::CliOptions& options) {
+    std::vector<fs::path> files = options.terrains;
+    for (const fs::path& path : {options.top, options.bottom, options.topHeight, options.bottomHeight, options.edgeTexture,
+                                 options.cliffTexture, options.palette, settingsFileOf(options)})
+        files.push_back(path);
+    for (const auto& map : options.maps)
+        files.insert(files.end(), map.paths.begin(), map.paths.end());
+    files.insert(files.end(), options.heights.begin(), options.heights.end());
+    std::vector<fs::path> existing;
+    for (const fs::path& path : files)
+        if (!path.empty() && path != "none" && std::find(existing.begin(), existing.end(), path) == existing.end())
+            existing.push_back(path);
+    return existing;
+}
+
+
+/** Splits a manifest line into arguments: spaces separate them, quotes keep them together */
+std::vector<std::string> splitArguments(const std::string& line) {
+    std::vector<std::string> args;
+    std::string current;
+    bool inArgument = false;
+    char quote = 0;
+    for (char c : line) {
+        if (quote) {
+            if (c == quote)
+                quote = 0;
+            else
+                current += c;
+        } else if (c == '"' || c == '\'') {
+            quote = c;
+            inArgument = true;
+        } else if (c == ' ' || c == '\t') {
+            if (inArgument)
+                args.push_back(current);
+            current.clear();
+            inArgument = false;
+        } else if (c == '#' && !inArgument) {
+            break;
+        } else {
+            current += c;
+            inArgument = true;
+        }
+    }
+    if (quote)
+        throw ct::UsageError("Unclosed quote in \"" + line + "\"");
+    if (inArgument)
+        args.push_back(current);
+    return args;
+}
+
+
+/** The command lines of a batch manifest: one per line, without comments and blank lines */
+std::vector<ct::CliOptions> readManifest(const fs::path& manifest) {
+    std::ifstream in(manifest);
+    if (!in)
+        throw std::runtime_error("Could not read batch manifest " + manifest.string());
+    std::vector<ct::CliOptions> runs;
+    std::string line;
+    int number = 0;
+    while (std::getline(in, line)) {
+        ++number;
+        if (!line.empty() && line.back() == '\r')
+            line.pop_back();
+        std::vector<std::string> args = splitArguments(line);
+        if (args.empty())
+            continue;
+        args.insert(args.begin(), "ct");
+        std::vector<char*> argv;
+        for (std::string& arg : args)
+            argv.push_back(arg.data());
+        try {
+            runs.push_back(ct::parseCommandLine((int)argv.size(), argv.data()));
+        } catch (const ct::UsageError& e) {
+            throw ct::UsageError(manifest.string() + ":" + std::to_string(number) + ": " + e.what());
+        }
+        if (runs.back().batch.string().size() || runs.back().watch || !runs.back().atlas.empty())
+            throw ct::UsageError(manifest.string() + ":" + std::to_string(number) +
+                                 ": --batch, --atlas and --watch belong on the command line, not in a manifest");
+    }
+    return runs;
+}
+
+
+/**
+ * Packs sheets into one atlas image, in rows from the tallest down, and writes it with a JSON
+ * index of where each sheet went
+ */
+void writeAtlas(const std::vector<fs::path>& sheets, const fs::path& atlasPath) {
+    if (sheets.empty())
+        throw std::runtime_error("No sheets to put in an atlas");
+    std::vector<ct::Image> images;
+    int channels = 1, depth = 8, widest = 0;
+    long area = 0;
+    for (const fs::path& sheet : sheets) {
+        images.push_back(ct::loadImage(sheet));
+        channels = std::max(channels, images.back().channels);
+        depth = std::max(depth, images.back().depth);
+        widest = std::max(widest, images.back().width);
+        area += (long)images.back().width * images.back().height;
+    }
+    if (channels == 2)
+        channels = 4; // grey with alpha next to colour sheets keeps its alpha
+    const int width = std::max(widest, (int)std::ceil(std::sqrt((double)area)));
+    std::vector<size_t> order(images.size());
+    for (size_t i = 0; i < order.size(); ++i)
+        order[i] = i;
+    std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return images[a].height > images[b].height; });
+    std::vector<std::array<int, 2>> places(images.size());
+    int x = 0, y = 0, shelf = 0;
+    for (size_t i : order) {
+        if (x + images[i].width > width) {
+            x = 0;
+            y += shelf;
+            shelf = 0;
+        }
+        places[i] = {x, y};
+        x += images[i].width;
+        shelf = std::max(shelf, images[i].height);
+    }
+    ct::Image atlas(width, y + shelf, channels, depth);
+    std::ostringstream json;
+    json << "{\n  \"image\": \"" << atlasPath.filename().string() << "\",\n  \"width\": " << atlas.width
+         << ",\n  \"height\": " << atlas.height << ",\n  \"sheets\": [\n";
+    for (size_t i = 0; i < images.size(); ++i) {
+        atlas.blit(ct::convertImage(images[i], channels, depth), places[i][0], places[i][1]);
+        std::string name = ct::relativeImagePath(fs::absolute(atlasPath), sheets[i]);
+        std::string escaped;
+        for (char c : name)
+            escaped += c == '"' || c == '\\' ? std::string("\\") + c : std::string(1, c);
+        json << "    {\"sheet\": \"" << escaped << "\", \"x\": " << places[i][0] << ", \"y\": " << places[i][1]
+             << ", \"width\": " << images[i].width << ", \"height\": " << images[i].height << "}"
+             << (i + 1 < images.size() ? ",\n" : "\n");
+    }
+    json << "  ]\n}\n";
+    ct::savePng(atlas, atlasPath);
+    std::cout << "Wrote atlas " << atlasPath.string() << std::endl;
+    fs::path index = atlasPath;
+    index.replace_extension(".json");
+    writeText(index, json.str());
+}
+
+
+/** The newest modification time of a set of files (missing files count as changes when they return) */
+std::vector<fs::file_time_type> modificationTimes(const std::vector<fs::path>& files) {
+    std::vector<fs::file_time_type> times;
+    for (const fs::path& file : files) {
+        std::error_code error;
+        times.push_back(fs::last_write_time(file, error));
+    }
+    return times;
+}
+
+
+/** Runs the batch or the single command line, in the manifest's folder for batches */
+void generateAll(const ct::CliOptions& options, const std::vector<ct::CliOptions>& runs, const fs::path& folder) {
+    std::vector<fs::path> sheets;
+    if (runs.empty()) {
+        generate(options, sheets);
+    } else {
+        const fs::path start = fs::current_path();
+        fs::current_path(folder);
+        try {
+            for (const ct::CliOptions& run : runs) {
+                std::vector<fs::path> written;
+                generate(run, written);
+                for (const fs::path& sheet : written)
+                    sheets.push_back(fs::absolute(sheet));
+            }
+        } catch (...) {
+            fs::current_path(start);
+            throw;
+        }
+        fs::current_path(start);
+    }
+    if (!options.atlas.empty())
+        writeAtlas(sheets, options.atlas);
+}
+
+
+int run(int argc, char* argv[]) {
+    ct::CliOptions options = ct::parseCommandLine(argc, argv);
+    if (options.help) {
+        ct::printUsage(std::cout);
+        return 0;
+    }
+    if (options.version) {
+        std::cout << "ct " << ct::version() << std::endl;
+        return 0;
+    }
+    std::vector<ct::CliOptions> runs;
+    fs::path folder;
+    if (!options.batch.empty()) {
+        runs = readManifest(options.batch);
+        folder = fs::absolute(options.batch).parent_path();
+        if (runs.empty())
+            throw ct::UsageError("The batch manifest " + options.batch.string() + " has no command lines");
+    } else if (!options.atlas.empty()) {
+        throw ct::UsageError("--atlas needs --batch");
+    }
+    if (!options.watch) {
+        generateAll(options, runs, folder);
+        return 0;
+    }
+
+    // Watch: generate again whenever an input changes, until interrupted
+    std::vector<fs::path> files;
+    if (runs.empty()) {
+        files = inputFiles(options);
+    } else {
+        files.push_back(options.batch);
+        for (const ct::CliOptions& run : runs)
+            for (const fs::path& file : inputFiles(run))
+                files.push_back(file.is_absolute() ? file : folder / file);
+    }
+    std::vector<fs::file_time_type> times = modificationTimes(files);
+    // Keep the seeds, so only the changed inputs change the tiles
+    std::vector<uint64_t> seeds;
+    auto keepSeeds = [&]() {
+        if (runs.empty() && !options.seed)
+            options.seed = randomSeed();
+        for (size_t i = 0; i < runs.size(); ++i) {
+            if (i >= seeds.size())
+                seeds.push_back(runs[i].seed ? *runs[i].seed : randomSeed());
+            if (!runs[i].seed)
+                runs[i].seed = seeds[i];
+        }
+    };
+    keepSeeds();
+    while (true) {
+        try {
+            generateAll(options, runs, folder);
+        } catch (const ct::UsageError& e) {
+            std::cerr << "Error: " << e.what() << std::endl;
+        } catch (const std::exception& e) {
+            std::cerr << "Error: " << e.what() << std::endl;
+        }
+        std::cout << "Watching " << files.size() << " input files for changes (Ctrl+C to stop)" << std::endl;
+        while (true) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            std::vector<fs::file_time_type> now = modificationTimes(files);
+            if (now != times) {
+                times = now;
+                // Let editors finish writing
+                std::this_thread::sleep_for(std::chrono::milliseconds(200));
+                times = modificationTimes(files);
+                break;
+            }
+        }
+        if (!runs.empty()) {
+            try {
+                runs = readManifest(options.batch);
+            } catch (const std::exception& e) {
+                std::cerr << "Error: " << e.what() << std::endl;
+            }
+            keepSeeds();
+        }
+    }
 }
 
 } // namespace
