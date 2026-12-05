@@ -27,6 +27,7 @@ struct ExportInfo {
     int imageWidth = 0;
     int imageHeight = 0;
     double frameRate = 8.0;                ///< animation frames per second
+    int padding = 0;                       ///< pixels around every tile in the sheet (see composeSheet)
 
     /** The name of terrain t */
     std::string terrainName(int t) const;
@@ -85,6 +86,6 @@ std::string sheetJson(const TileSet& set, Layout layout, const ExportInfo& info)
  * @param scriptName name of the script resource the code is meant for
  * @throws std::invalid_argument for other layouts
  */
-std::string gml1Script(const TileSet& set, Layout layout, const std::string& scriptName);
+std::string gml1Script(const TileSet& set, Layout layout, const std::string& scriptName, int padding = 0);
 
 } // namespace ct

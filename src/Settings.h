@@ -56,6 +56,7 @@ struct Settings {
     double frameRate = 8.0;
     /** Per terrain, lowest first: texture movement over the animation, in texture sizes */
     std::vector<std::array<double, 2>> flow;
+    int padding = 0; ///< pixels around every tile in sheets
 };
 
 

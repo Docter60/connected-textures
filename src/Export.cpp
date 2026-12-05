@@ -180,7 +180,11 @@ std::string tiledTileset(const TileSet& set, Layout layout, const ExportInfo& in
     out << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
         << "<tileset version=\"1.10\" tiledversion=\"1.10.2\" name=\"" << xmlEscape(info.name) << "\" tilewidth=\""
         << set.tileWidth << "\" tileheight=\"" << set.tileHeight << "\" tilecount=\"" << grid.columns * grid.rows
-        << "\" columns=\"" << grid.columns << "\">\n"
+        << "\" columns=\"" << grid.columns << "\""
+        << (info.padding > 0 ? " spacing=\"" + std::to_string(2 * info.padding) + "\" margin=\"" +
+                                   std::to_string(info.padding) + "\""
+                             : std::string())
+        << ">\n"
         << " <image source=\"" << xmlEscape(info.image) << "\" width=\"" << info.imageWidth << "\" height=\""
         << info.imageHeight << "\"/>\n";
 
@@ -252,6 +256,10 @@ std::string godotTileset(const TileSet& set, Layout layout, const ExportInfo& in
         << "[sub_resource type=\"TileSetAtlasSource\" id=\"TileSetAtlasSource_sheet\"]\n"
         << "texture = ExtResource(\"1_sheet\")\n"
         << "texture_region_size = Vector2i(" << set.tileWidth << ", " << set.tileHeight << ")\n";
+    if (info.padding > 0) {
+        out << "margins = Vector2i(" << info.padding << ", " << info.padding << ")\n"
+            << "separation = Vector2i(" << 2 * info.padding << ", " << 2 * info.padding << ")\n";
+    }
 
     for (const SheetCell& cell : cells) {
         // Later frames are part of their first frame's animation, not tiles of their own
@@ -349,7 +357,10 @@ std::string gameMakerAutoTile(const TileSet& set, Layout layout, const ExportInf
         << "\n"
         << "1. Import " << info.image << " as a sprite.\n"
         << "2. Create a tile set from the sprite with tile width " << set.tileWidth << " and tile height "
-        << set.tileHeight << ", and no offset or separation.\n";
+        << set.tileHeight << ", "
+        << (info.padding > 0 ? "a tile offset of " + std::to_string(info.padding) + " (x and y) and a tile separation of " +
+                                   std::to_string(2 * info.padding) + " (x and y).\n"
+                             : std::string("and no offset or separation.\n"));
     if (!set.layered) {
         out << "3. Add an auto tile set to it using the " << templateName << " template. The tiles are already\n"
             << "   in template order: slot n is tile n + 1 (tile 0 is GameMaker's empty tile).\n"
@@ -415,6 +426,7 @@ std::string sheetJson(const TileSet& set, Layout layout, const ExportInfo& info)
         << "  \"tileHeight\": " << set.tileHeight << ",\n"
         << "  \"columns\": " << grid.columns << ",\n"
         << "  \"rows\": " << grid.rows << ",\n"
+        << "  \"padding\": " << info.padding << ",\n"
         << "  \"layout\": " << jsonString(layoutInfo(layout).name) << ",\n"
         << "  \"kind\": " << jsonString(corner ? "corner" : "blob") << ",\n"
         << "  \"layered\": " << (set.layered ? "true" : "false") << ",\n"
@@ -432,8 +444,8 @@ std::string sheetJson(const TileSet& set, Layout layout, const ExportInfo& info)
         if (cell.id == NO_TILE)
             continue;
         out << (first ? "" : ",\n") << "    {\"index\": " << tileIndex(cell, grid) << ", \"column\": " << cell.column
-            << ", \"row\": " << cell.row << ", \"x\": " << cell.column * set.tileWidth << ", \"y\": "
-            << cell.row * set.tileHeight << ", \"id\": " << cell.id << ", \"variant\": " << cell.variant
+            << ", \"row\": " << cell.row << ", \"x\": " << info.padding + cell.column * (set.tileWidth + 2 * info.padding)
+            << ", \"y\": " << info.padding + cell.row * (set.tileHeight + 2 * info.padding) << ", \"id\": " << cell.id << ", \"variant\": " << cell.variant
             << ", \"frame\": " << cell.frame;
         if (corner) {
             const CornerTile tile = set.cornerTile(cell.id);
@@ -453,7 +465,7 @@ std::string sheetJson(const TileSet& set, Layout layout, const ExportInfo& info)
 }
 
 
-std::string gml1Script(const TileSet& set, Layout layout, const std::string& scriptName) {
+std::string gml1Script(const TileSet& set, Layout layout, const std::string& scriptName, int padding) {
     if (layout != Layout::Blob && layout != Layout::GameMaker)
         throw std::invalid_argument("The GameMaker 1 script needs the blob or gamemaker layout");
     if (set.variants > 1 || set.frames > 1 || set.layered)
@@ -512,8 +524,9 @@ std::string gml1Script(const TileSet& set, Layout layout, const std::string& scr
         out << " else {\n            cell = " << emptyCell << ";\n        }";
     out << "\n"
         << "        if (cell >= 0) {\n"
-        << "            tile_add(bg, (cell mod " << grid.columns << ") * tw, (cell div " << grid.columns
-        << ") * th, tw, th, ox + i * tw, oy + j * th, d);\n"
+        << "            tile_add(bg, " << padding << " + (cell mod " << grid.columns << ") * " << set.tileWidth + 2 * padding
+        << ", " << padding << " + (cell div " << grid.columns << ") * " << set.tileHeight + 2 * padding
+        << ", tw, th, ox + i * tw, oy + j * th, d);\n"
         << "        }\n"
         << "    }\n"
         << "}\n";

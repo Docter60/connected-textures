@@ -89,7 +89,7 @@ const char* curveName(CurveStyle style) {
 bool isSettingKey(const std::string& key) {
     static const char* keys[] = {"seam", "blend", "roughness", "samples", "curve", "waves", "scale", "octaves",
                                  "diagonals", "colorspace", "height", "dither", "crossings", "crossing-spread",
-                                 "frames", "tide", "framerate", "flow",
+                                 "frames", "tide", "framerate", "flow", "padding",
                                  "seamHeight", "steepness", "variance", "sampleCount"};
     return std::find(std::begin(keys), std::end(keys), key) != std::end(keys);
 }
@@ -179,6 +179,11 @@ void applySetting(Settings& settings, const std::string& key, const std::string&
         if (!(rate > 0.0))
             throw std::invalid_argument("framerate must be above 0");
         settings.frameRate = rate;
+    } else if (key == "padding") {
+        int padding = parseNumber<int>(key, value);
+        if (padding < 0 || padding > 64)
+            throw std::invalid_argument("padding must be between 0 and 64 pixels");
+        settings.padding = padding;
     } else if (key == "flow") {
         // Pairs "dx,dy" separated by spaces, one per terrain, lowest first
         std::vector<std::array<double, 2>> flow;
@@ -284,6 +289,9 @@ void writeSettingsFile(const Settings& settings, const fs::path& path) {
            "\n"
            "# Animation frames per second, for engine files\n"
            "framerate = " << formatNumber(settings.frameRate) << "\n"
+           "\n"
+           "# Pixels around every tile in sheets, repeating its edges (stops texture bleeding)\n"
+           "padding = " << settings.padding << "\n"
            "\n"
            "# Texture movement over the animation, per terrain (lowest first) as dx,dy in texture\n"
            "# sizes, for example \"0,1 0,0\" for a bottom texture flowing down\n"

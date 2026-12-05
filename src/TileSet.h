@@ -351,8 +351,11 @@ void sheetSize(const TileSet& set, Layout layout, int& columns, int& rows);
  * Arranges the tiles in a sheet. Cells without a tile are left zero (transparent or black).
  *
  * @param layer 0 for the colour textures, 1.. for extra maps, MASK_LAYER for the weight mask
+ * @param padding pixels around every tile, filled by repeating its edge pixels so that texture
+ *        filtering and mipmaps do not bleed neighbouring tiles in: tile (c, r) is then at
+ *        padding + c * (width + 2 * padding), likewise for rows
  */
-Image composeSheet(const TileSet& set, Layout layout, int layer = 0);
+Image composeSheet(const TileSet& set, Layout layout, int layer = 0, int padding = 0);
 
 
 /**

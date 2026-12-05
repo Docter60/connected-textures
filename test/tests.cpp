@@ -943,6 +943,37 @@ void testTerrainsAndCrossings() {
 }
 
 
+void testPadding() {
+    TileSetOptions options;
+    options.params = makeParams(16, 16);
+    TileSet set = generateTileSet(noiseImage(16, 16, 3, 1), noiseImage(16, 16, 3, 2), options);
+    Image plain = composeSheet(set, Layout::Dual);
+    Image padded = composeSheet(set, Layout::Dual, 0, 3);
+    CHECK(padded.width == 4 * 22 && padded.height == 4 * 22);
+    bool tilesMatch = true, edgesRepeat = true;
+    for (int mask = 0; mask < 16; ++mask) {
+        const int px = 3 + (mask % 4) * 22, py = 3 + (mask / 4) * 22, tx = (mask % 4) * 16, ty = (mask / 4) * 16;
+        for (int y = -3; y < 19; ++y) {
+            for (int x = -3; x < 19; ++x) {
+                const unsigned char* got = padded.at(px + x, py + y);
+                const unsigned char* want = plain.at(tx + std::clamp(x, 0, 15), ty + std::clamp(y, 0, 15));
+                bool same = std::memcmp(got, want, 3) == 0;
+                (x >= 0 && x < 16 && y >= 0 && y < 16 ? tilesMatch : edgesRepeat) &= same;
+            }
+        }
+    }
+    CHECK(tilesMatch && edgesRepeat);
+    CHECK(throws<std::invalid_argument>([&] { composeSheet(set, Layout::Dual, 0, -1); }));
+
+    ExportInfo info;
+    info.padding = 3;
+    CHECK(tiledTileset(set, Layout::Dual, info).find("spacing=\"6\" margin=\"3\"") != std::string::npos);
+    std::string godot = godotTileset(set, Layout::Dual, info);
+    CHECK(godot.find("margins = Vector2i(3, 3)") != std::string::npos && godot.find("separation = Vector2i(6, 6)") != std::string::npos);
+    CHECK(sheetJson(set, Layout::Dual, info).find("\"x\": 25, \"y\": 3,") != std::string::npos); // tile 1
+}
+
+
 void testRenderedMapIsSeamless() {
     const int size = 32;
     Image white = solidImage(size, size, {255}), black = solidImage(size, size, {0});
@@ -1311,6 +1342,7 @@ int main() {
         {"maps and mask", testMapsAndMask},
         {"rendered map is seamless", testRenderedMapIsSeamless},
         {"terrains and crossings", testTerrainsAndCrossings},
+        {"padding", testPadding},
         {"image round trip", testImageRoundTrip},
         {"png formats", testPngFormats},
         {"convert image", testConvertImage},

@@ -711,19 +711,33 @@ void sheetSize(const TileSet& set, Layout layout, int& columns, int& rows) {
 }
 
 
-Image composeSheet(const TileSet& set, Layout layout, int layer) {
+Image composeSheet(const TileSet& set, Layout layout, int layer, int padding) {
+    if (padding < 0)
+        throw std::invalid_argument("padding must not be negative");
     const std::vector<SheetCell> cells = sheetCells(set, layout);
     int columns, rows;
     sheetSize(set, layout, columns, rows);
-    const int w = set.tileWidth, h = set.tileHeight;
+    const int w = set.tileWidth, h = set.tileHeight, p = padding;
+    const int strideX = w + 2 * p, strideY = h + 2 * p;
     Image sheet;
     for (const SheetCell& cell : cells) {
         if (cell.id == NO_TILE)
             continue;
         Image tile = set.layerImage(cell.id, cell.variant, layer, cell.frame);
         if (sheet.empty())
-            sheet = Image(w * columns, h * rows, tile.channels, tile.depth);
-        sheet.blit(tile, cell.column * w, cell.row * h);
+            sheet = Image(strideX * columns, strideY * rows, tile.channels, tile.depth);
+        const int x0 = cell.column * strideX + p, y0 = cell.row * strideY + p;
+        sheet.blit(tile, x0, y0);
+        // Repeat the edge pixels into the padding, corners included
+        const size_t bytes = tile.bytesPerPixel();
+        for (int y = -p; y < h + p; ++y) {
+            const int sy = std::clamp(y, 0, h - 1);
+            for (int x = -p; x < w + p; ++x) {
+                if (x >= 0 && x < w && y >= 0 && y < h)
+                    continue;
+                std::copy_n(tile.at(std::clamp(x, 0, w - 1), sy), bytes, sheet.at(x0 + x, y0 + y));
+            }
+        }
     }
     return sheet;
 }

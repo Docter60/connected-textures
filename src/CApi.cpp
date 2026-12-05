@@ -27,6 +27,7 @@ struct ct_settings {
 struct ct_tileset {
     ct::TileSet set;
     ct::Layout layout;
+    int padding = 0;
 };
 
 namespace {
@@ -201,6 +202,7 @@ ct_tileset* ct_generate_terrains(const ct_image* const* terrains, int count, con
             auto result = std::make_unique<ct_tileset>();
             result->set = ct::generateTileSet(inputs, options);
             result->layout = *found;
+            result->padding = s.padding;
             ct::layoutBlock(result->set, *found); // fails if the layout cannot hold the set
             return result.release();
         },
@@ -229,7 +231,7 @@ int ct_compose_sheet(const ct_tileset* set, int layer, ct_image* out) {
         [&] {
             if (!set)
                 throw std::invalid_argument("missing tile set");
-            fromImage(ct::composeSheet(set->set, set->layout, layer), out);
+            fromImage(ct::composeSheet(set->set, set->layout, layer, set->padding), out);
             return 1;
         },
         0);

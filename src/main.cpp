@@ -107,11 +107,12 @@ void writeText(const fs::path& path, const std::string& text) {
 
 /** Writes the engine and editor files that were asked for, for one sheet */
 void writeExports(const ct::CliOptions& options, const ct::TileSet& set, int sheet, const fs::path& output,
-                  const std::vector<std::string>& terrainNames, double frameRate) {
+                  const std::vector<std::string>& terrainNames, double frameRate, int padding) {
     ct::ExportInfo info;
     info.name = output.stem().string();
     info.terrainNames = terrainNames;
     info.frameRate = frameRate;
+    info.padding = padding;
     const ct::ImageInfo image = ct::probeImage(output);
     info.imageWidth = image.width;
     info.imageHeight = image.height;
@@ -136,7 +137,7 @@ void writeExports(const ct::CliOptions& options, const ct::TileSet& set, int she
     }
     if (!options.gml.empty()) {
         fs::path file = target(options.gml);
-        writeText(file, ct::gml1Script(set, options.layout, file.stem().string()));
+        writeText(file, ct::gml1Script(set, options.layout, file.stem().string(), padding));
     }
     if (!options.json.empty()) {
         fs::path file = target(options.json);
@@ -326,6 +327,8 @@ int run(int argc, char* argv[]) {
         throw ct::UsageError("--gml needs --layout blob or gamemaker");
     if (!options.gml.empty() && (options.variants > 1 || settings.frames > 1 || terrainCount > 2))
         throw ct::UsageError("--gml uses a single variant and frame of two terrains");
+    if (settings.padding > 0 && (options.layout == ct::Layout::RpgMaker || options.layout == ct::Layout::RpgMakerXp))
+        throw ct::UsageError("RPG Maker autotiles cannot have padding");
     if (options.mask && terrainCount > 5)
         throw ct::UsageError("--mask holds up to five terrains");
 
@@ -351,7 +354,7 @@ int run(int argc, char* argv[]) {
 
         const std::vector<ct::SheetCell> cells = ct::sheetCells(set, options.layout);
         for (const auto& [layer, path] : layers) {
-            ct::savePng(ct::composeSheet(set, options.layout, layer), path);
+            ct::savePng(ct::composeSheet(set, options.layout, layer, settings.padding), path);
             std::cout << "Wrote " << path.string() << std::endl;
             if (!options.split)
                 continue;
@@ -365,7 +368,7 @@ int run(int argc, char* argv[]) {
             }
             std::cout << "Wrote each tile as " << appendToStem(path, "_<n>").string() << std::endl;
         }
-        writeExports(options, set, sheet, output, terrainNames(terrainPaths), settings.frameRate);
+        writeExports(options, set, sheet, output, terrainNames(terrainPaths), settings.frameRate, settings.padding);
         if (!options.preview.empty()) {
             fs::path preview = withSuffix(options.preview, sheet, options.count);
             ct::savePng(ct::renderPreview(set), preview);
