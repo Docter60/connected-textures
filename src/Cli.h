@@ -30,17 +30,19 @@ public:
 };
 
 
-/** An extra pair of texture maps given with --map */
+/** Extra texture maps given with --map: top and bottom, or one per --terrain (lowest first) */
 struct MapOption {
     std::string name;
     std::optional<MapKind> kind; ///< unset: normal if the name contains "normal", data otherwise
-    fs::path top, bottom;
+    std::vector<fs::path> paths;
 };
 
 
 struct CliOptions {
     fs::path top;
     fs::path bottom;
+    /** Textures given with --terrain, lowest first; "none" is a transparent terrain */
+    std::vector<fs::path> terrains;
     fs::path output;
     fs::path settingsFile;
     fs::path writeSettings;
@@ -59,8 +61,10 @@ struct CliOptions {
     fs::path godot;     ///< Godot TileSet resource to write
     fs::path gameMaker; ///< GameMaker auto tile instructions to write
     fs::path gml;       ///< GameMaker 1 script to write
+    fs::path json;      ///< sheet description to write
     fs::path topHeight;
     fs::path bottomHeight;
+    std::vector<fs::path> heights; ///< height maps given with --heights, one per terrain
     bool help = false;
     bool version = false;
     /** Settings given as options, in command-line order, applied after the settings file */

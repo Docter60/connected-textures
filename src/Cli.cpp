@@ -14,12 +14,16 @@ namespace ct {
 
 void printUsage(std::ostream& out) {
     out << "Usage: ct -t <top-image> -b <bottom-image> -o <output.png> [options]\n"
+           "       ct --terrain <image> --terrain <image> ... -o <output.png> [options]\n"
            "\n"
            "Generates connected tiles that blend a top texture into a bottom texture.\n"
            "\n"
            "Required:\n"
            "  -t, --top <path>         top texture (inside the connected area)\n"
-           "  -b, --bottom <path>      bottom texture (outside it); same size as the top\n"
+           "  -b, --bottom <path>      bottom texture (outside it); same size as the top;\n"
+           "                           \"none\" for transparency, to stack tiles in layers\n"
+           "      --terrain <path>     instead of -t and -b: two to eight terrains, lowest first,\n"
+           "                           each given with its own --terrain (\"none\" allowed)\n"
            "  -o, --output <path>      PNG file to write the tile sheet to\n"
            "\n"
            "Options:\n"
@@ -46,9 +50,12 @@ void printUsage(std::ostream& out) {
            "                           blend another pair of maps (normal, height, roughness...)\n"
            "                           the same way, into <output>_<name>.png; kind is color,\n"
            "                           data or normal (default: normal if the name contains\n"
-           "                           \"normal\", otherwise data); may be repeated\n"
+           "                           \"normal\", otherwise data); may be repeated; with\n"
+           "                           --terrain, give a map per terrain, lowest first\n"
            "      --top-height <path>, --bottom-height <path>\n"
            "                           height maps for height blending (default: brightness)\n"
+           "      --heights <path>,<path>,...\n"
+           "                           with --terrain: a height map per terrain, lowest first\n"
            "\n"
            "Files for engines and editors (written next to the sheet, referring to it):\n"
            "      --tiled <path.tsx>   Tiled tile set with terrains for automatic painting\n"
@@ -57,6 +64,7 @@ void printUsage(std::ostream& out) {
            "                           GameMaker auto tile setup (gamemaker and gamemaker16 layouts)\n"
            "      --gml <path.gml>     GameMaker 1 script that places tiles from a ds_grid\n"
            "                           (blob and gamemaker layouts)\n"
+           "      --json <path.json>   description of every tile in the sheet, for your own code\n"
            "\n"
            "      --write-settings <path>\n"
            "                           save the effective settings to a file\n"
@@ -82,13 +90,41 @@ void printUsage(std::ostream& out) {
            "      --height <n>         height blending strength, 0 = off (default 0; try 0.5)\n"
            "      --dither <none|ordered|noise>\n"
            "                           pixel-art transitions without mixed colours (default none);\n"
-           "                           with --blend 0, edges are hard\n";
+           "                           with --blend 0, edges are hard\n"
+           "      --crossings <n>      points at which seams may cross each edge, 1-4 (default 1);\n"
+           "                           more give varied coastlines (dual layout and own code)\n"
+           "      --crossing-spread <length>\n"
+           "                           distance of the outermost crossings from --seam (default 0.1)\n"
+           "      --frames <n>         animation frames, side by side (default 1)\n"
+           "      --tide <length>      how far seams move to and fro over the animation (default 0)\n"
+           "      --flow \"<dx>,<dy> ...\"\n"
+           "                           texture movement over the animation per terrain, lowest\n"
+           "                           first, in texture sizes (whole numbers loop seamlessly)\n"
+           "      --framerate <n>      animation frames per second in engine files (default 8)\n";
 }
 
 
 namespace {
 
-/** Parses "name[:kind]=top,bottom" */
+/** Splits "a,b,c" into paths; empty parts are refused */
+std::vector<fs::path> splitPaths(const std::string& text) {
+    std::vector<fs::path> paths;
+    size_t start = 0;
+    while (true) {
+        size_t comma = text.find(',', start);
+        std::string part = text.substr(start, comma == std::string::npos ? std::string::npos : comma - start);
+        if (part.empty())
+            throw UsageError("Empty path in \"" + text + "\"");
+        paths.push_back(part);
+        if (comma == std::string::npos)
+            break;
+        start = comma + 1;
+    }
+    return paths;
+}
+
+
+/** Parses "name[:kind]=top,bottom" or "name[:kind]=lowest,...,highest" */
 MapOption parseMapOption(const std::string& text) {
     const std::string usage = "--map needs name=top,bottom or name:kind=top,bottom, not \"" + text + "\"";
     size_t equals = text.find('=');
@@ -112,12 +148,9 @@ MapOption parseMapOption(const std::string& text) {
     if (map.name.empty() || map.name == "mask" ||
         map.name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != std::string::npos)
         throw UsageError("--map name must be letters, digits, '_' or '-' (and not \"mask\"), not \"" + map.name + "\"");
-    std::string paths = text.substr(equals + 1);
-    size_t comma = paths.find(',');
-    if (comma == std::string::npos || comma == 0 || comma + 1 == paths.size())
+    map.paths = splitPaths(text.substr(equals + 1));
+    if (map.paths.size() < 2)
         throw UsageError(usage);
-    map.top = paths.substr(0, comma);
-    map.bottom = paths.substr(comma + 1);
     return map;
 }
 
@@ -216,6 +249,12 @@ CliOptions parseCommandLine(int argc, const char* const argv[]) {
             options.topHeight = value();
         } else if (name == "bottom-height") {
             options.bottomHeight = value();
+        } else if (name == "terrain") {
+            options.terrains.push_back(value());
+        } else if (name == "heights") {
+            options.heights = splitPaths(value());
+        } else if (name == "json") {
+            options.json = value();
         } else if (name == "depth") {
             std::string text = value();
             if (text == "8" || text == "16")

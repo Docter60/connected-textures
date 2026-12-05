@@ -19,7 +19,8 @@ import ctypes.util
 import os
 import sys
 
-__all__ = ["ConnectedTexturesError", "Image", "TileSet", "version", "load_image", "generate", "MASK_LAYER"]
+__all__ = ["ConnectedTexturesError", "Image", "TileSet", "version", "load_image", "generate", "generate_terrains",
+           "MASK_LAYER"]
 
 MASK_LAYER = -1
 
@@ -81,6 +82,8 @@ _signatures = {
     "ct_image_free": (None, [_image_p]),
     "ct_generate": (ctypes.c_void_p,
                     [_image_p, _image_p, ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int, ctypes.c_uint64]),
+    "ct_generate_terrains": (ctypes.c_void_p, [ctypes.POINTER(_image_p), ctypes.c_int, ctypes.c_void_p, ctypes.c_char_p,
+                                               ctypes.c_int, ctypes.c_uint64]),
     "ct_tileset_free": (None, [ctypes.c_void_p]),
     "ct_compose_sheet": (ctypes.c_int, [ctypes.c_void_p, ctypes.c_int, _image_p]),
     "ct_render_map": (ctypes.c_int, [ctypes.c_void_p, ctypes.POINTER(ctypes.c_char_p), ctypes.c_int, _image_p]),
@@ -215,16 +218,23 @@ def generate(top, bottom, layout="dual", variants=1, seed=0, settings_file=None,
     """Generates a tile set from two textures (Image objects of the same size).
 
     Settings are given by their keys, as in settings files: generate(top, bottom, seam=0.4,
-    blend="6px", curve="fractal"). A settings file is applied first if given.
+    blend="6px", curve="fractal"). Keys with hyphens take underscores: crossing_spread=0.1. A
+    settings file is applied first if given. bottom may be None for a transparent terrain.
     """
+    return generate_terrains([bottom, top], layout, variants, seed, settings_file, **settings)
+
+
+def generate_terrains(terrains, layout="dual", variants=1, seed=0, settings_file=None, **settings):
+    """Generates a tile set from two to eight terrains, lowest first (None = transparent)"""
     handle = _check(_lib.ct_settings_new())
     try:
         if settings_file is not None:
             _check(_lib.ct_settings_load(handle, _path(settings_file)))
         for key, value in settings.items():
-            _check(_lib.ct_settings_set(handle, key.encode(), str(value).encode()))
-        tile_set = _lib.ct_generate(ctypes.byref(top._c_image()), ctypes.byref(bottom._c_image()), handle,
-                                    layout.encode(), variants, seed)
+            _check(_lib.ct_settings_set(handle, key.replace("_", "-").encode(), str(value).encode()))
+        c_images = [None if t is None else t._c_image() for t in terrains]
+        array = (_image_p * len(terrains))(*[ctypes.pointer(c) if c is not None else _image_p() for c in c_images])
+        tile_set = _lib.ct_generate_terrains(array, len(terrains), handle, layout.encode(), variants, seed)
         return TileSet(_check(tile_set), layout, variants)
     finally:
         _lib.ct_settings_free(handle)

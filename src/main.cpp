@@ -55,21 +55,38 @@ void checkSize(const ct::Image& image, int width, int height, const std::string&
 
 
 /**
- * Loads two images that are blended together, converting both to the larger channel count and
- * bit depth (or the given depth)
+ * Loads images that are blended together, converting all to the largest channel count and bit
+ * depth (or the given depth). "none" gives an empty image, a transparent terrain.
  */
-void loadPair(const fs::path& topPath, const fs::path& bottomPath, int depthOverride, ct::Image& top,
-              ct::Image& bottom, const std::string& what) {
-    const ct::ImageInfo topInfo = ct::probeImage(topPath), bottomInfo = ct::probeImage(bottomPath);
-    const int channels = std::max(topInfo.channels, bottomInfo.channels);
-    const int depth = depthOverride != 0 ? depthOverride : std::max(topInfo.depth, bottomInfo.depth);
-    top = ct::loadImage(topPath, channels, depth);
-    bottom = ct::loadImage(bottomPath, channels, depth);
-    if (top.width != bottom.width || top.height != bottom.height) {
-        throw std::runtime_error(what + " must be the same size (" + std::to_string(top.width) + "x" +
-                                 std::to_string(top.height) + " vs " + std::to_string(bottom.width) + "x" +
-                                 std::to_string(bottom.height) + ")");
+std::vector<ct::Image> loadImages(const std::vector<fs::path>& paths, int depthOverride, const std::string& what) {
+    int channels = 0, depth = 0;
+    for (const fs::path& path : paths) {
+        if (path == "none")
+            continue;
+        const ct::ImageInfo info = ct::probeImage(path);
+        channels = std::max(channels, info.channels);
+        depth = std::max(depth, info.depth);
     }
+    if (channels == 0)
+        throw std::runtime_error(what + " cannot all be \"none\"");
+    if (depthOverride != 0)
+        depth = depthOverride;
+    std::vector<ct::Image> images;
+    const ct::Image* first = nullptr;
+    for (const fs::path& path : paths) {
+        images.push_back(path == "none" ? ct::Image() : ct::loadImage(path, channels, depth));
+    }
+    for (const ct::Image& image : images) {
+        if (image.empty())
+            continue;
+        if (!first)
+            first = &image;
+        else if (image.width != first->width || image.height != first->height)
+            throw std::runtime_error(what + " must be the same size (" + std::to_string(first->width) + "x" +
+                                     std::to_string(first->height) + " vs " + std::to_string(image.width) + "x" +
+                                     std::to_string(image.height) + ")");
+    }
+    return images;
 }
 
 
@@ -89,15 +106,12 @@ void writeText(const fs::path& path, const std::string& text) {
 
 
 /** Writes the engine and editor files that were asked for, for one sheet */
-void writeExports(const ct::CliOptions& options, const ct::TileSet& set, int sheet, const fs::path& output) {
+void writeExports(const ct::CliOptions& options, const ct::TileSet& set, int sheet, const fs::path& output,
+                  const std::vector<std::string>& terrainNames, double frameRate) {
     ct::ExportInfo info;
     info.name = output.stem().string();
-    info.topName = options.top.stem().string();
-    info.bottomName = options.bottom.stem().string();
-    if (info.topName == info.bottomName) {
-        info.topName += " (top)";
-        info.bottomName += " (bottom)";
-    }
+    info.terrainNames = terrainNames;
+    info.frameRate = frameRate;
     const ct::ImageInfo image = ct::probeImage(output);
     info.imageWidth = image.width;
     info.imageHeight = image.height;
@@ -124,6 +138,28 @@ void writeExports(const ct::CliOptions& options, const ct::TileSet& set, int she
         fs::path file = target(options.gml);
         writeText(file, ct::gml1Script(set, options.layout, file.stem().string()));
     }
+    if (!options.json.empty()) {
+        fs::path file = target(options.json);
+        writeText(file, ct::sheetJson(set, options.layout, info));
+    }
+}
+
+
+/** Names for the terrains of the given textures: file names, made unique */
+std::vector<std::string> terrainNames(const std::vector<fs::path>& paths) {
+    std::vector<std::string> names;
+    for (const fs::path& path : paths)
+        names.push_back(path == "none" ? "empty" : path.stem().string());
+    for (size_t i = 0; i < names.size(); ++i) {
+        bool repeated = std::count(names.begin(), names.end(), names[i]) > 1;
+        if (repeated) {
+            std::string base = names[i];
+            for (size_t j = i, k = 1; j < names.size(); ++j)
+                if (names[j] == base)
+                    names[j] = base + " (" + std::to_string(k++) + ")";
+        }
+    }
+    return names;
 }
 
 
@@ -162,38 +198,80 @@ int run(int argc, char* argv[]) {
             return 0;
     }
 
-    if (options.top.empty() || options.bottom.empty() || options.output.empty())
-        throw ct::UsageError("-t, -b and -o are all required");
+    // Terrains, lowest first
+    std::vector<fs::path> terrainPaths;
+    if (!options.terrains.empty()) {
+        if (!options.top.empty() || !options.bottom.empty())
+            throw ct::UsageError("Give the textures either with -t and -b or with --terrain, not both");
+        if (options.terrains.size() < 2 || options.terrains.size() > 8)
+            throw ct::UsageError("--terrain needs two to eight terrains");
+        terrainPaths = options.terrains;
+    } else {
+        if (options.top.empty() || options.bottom.empty() || options.output.empty())
+            throw ct::UsageError("-t, -b and -o are all required");
+        terrainPaths = {options.bottom, options.top};
+    }
+    if (options.output.empty())
+        throw ct::UsageError("-o is required");
+    const int terrainCount = (int)terrainPaths.size();
 
     // A bare file name has an empty parent path, meaning the current directory
     fs::path outDir = options.output.parent_path();
     if (!outDir.empty() && !fs::is_directory(outDir))
         throw std::runtime_error("Output directory " + outDir.string() + " does not exist");
 
-    // Load both textures with the larger channel count and bit depth, so a grey, opaque or 8-bit
-    // texture is converted instead of the other texture losing its colour, alpha or precision
+    // Load the textures with the largest channel count and bit depth, so a grey, opaque or 8-bit
+    // texture is converted instead of another texture losing its colour, alpha or precision
     ct::TileSetInputs inputs;
-    loadPair(options.top, options.bottom, options.depth, inputs.top, inputs.bottom, "Top and bottom images");
-    const int width = inputs.top.width, height = inputs.top.height;
+    inputs.terrains = loadImages(terrainPaths, options.depth, "The textures");
+    int width = 0, height = 0;
+    for (const ct::Image& terrain : inputs.terrains) {
+        if (!terrain.empty()) {
+            width = terrain.width;
+            height = terrain.height;
+            break;
+        }
+    }
 
     for (const ct::MapOption& map : options.maps) {
-        ct::MapPair pair;
-        pair.name = map.name;
-        pair.kind = map.kind ? *map.kind
-                             : (map.name.find("normal") != std::string::npos ? ct::MapKind::Normal : ct::MapKind::Data);
-        loadPair(map.top, map.bottom, options.depth, pair.top, pair.bottom, "The " + map.name + " maps");
-        checkSize(pair.top, width, height, "The " + map.name + " maps");
-        inputs.maps.push_back(std::move(pair));
+        if ((int)map.paths.size() != terrainCount)
+            throw ct::UsageError("--map " + map.name + " needs " + std::to_string(terrainCount) + " images, " +
+                                 (options.terrains.empty() ? "top and bottom" : "one per terrain"));
+        ct::MapLayer layer;
+        layer.name = map.name;
+        layer.kind = map.kind ? *map.kind
+                              : (map.name.find("normal") != std::string::npos ? ct::MapKind::Normal : ct::MapKind::Data);
+        std::vector<fs::path> paths = map.paths;
+        if (options.terrains.empty())
+            std::reverse(paths.begin(), paths.end()); // given as top, bottom
+        for (const fs::path& path : paths)
+            if (path == "none")
+                throw ct::UsageError("--map images cannot be \"none\"");
+        layer.images = loadImages(paths, options.depth, "The " + map.name + " maps");
+        checkSize(layer.images[0], width, height, "The " + map.name + " maps");
+        inputs.maps.push_back(std::move(layer));
     }
+
+    std::vector<fs::path> heightPaths = options.heights;
     if (!options.topHeight.empty() || !options.bottomHeight.empty()) {
         if (options.topHeight.empty() || options.bottomHeight.empty())
             throw ct::UsageError("--top-height and --bottom-height must be given together");
-        ct::Image topHeight = ct::loadImage(options.topHeight, 1, 16);
-        ct::Image bottomHeight = ct::loadImage(options.bottomHeight, 1, 16);
-        checkSize(topHeight, width, height, "The top height map");
-        checkSize(bottomHeight, width, height, "The bottom height map");
-        inputs.topHeight = ct::heightMap(topHeight);
-        inputs.bottomHeight = ct::heightMap(bottomHeight);
+        if (!options.terrains.empty() || !heightPaths.empty())
+            throw ct::UsageError("With --terrain, give height maps with --heights");
+        heightPaths = {options.bottomHeight, options.topHeight};
+    }
+    if (!heightPaths.empty()) {
+        if ((int)heightPaths.size() != terrainCount)
+            throw ct::UsageError("--heights needs one height map per terrain");
+        for (const fs::path& path : heightPaths) {
+            if (path == "none") {
+                inputs.heights.emplace_back();
+                continue;
+            }
+            ct::Image image = ct::loadImage(path, 1, 16);
+            checkSize(image, width, height, "The height map " + path.string());
+            inputs.heights.push_back(ct::heightMap(image));
+        }
         if (settings.height <= 0.0)
             std::cerr << "Warning: height maps are only used with --height above 0" << std::endl;
     }
@@ -233,14 +311,23 @@ int run(int argc, char* argv[]) {
             throw std::runtime_error("Preview directory " + previewDir.string() + " does not exist");
     }
 
+    const std::string layoutName = layout.name;
     if (options.variants > 1 && !layout.variants)
-        throw ct::UsageError(std::string("The ") + layout.name + " layout cannot hold several variants");
+        throw ct::UsageError("The " + layoutName + " layout cannot hold several variants");
+    if (settings.frames > 1 && !layout.frames)
+        throw ct::UsageError("The " + layoutName + " layout cannot hold animation frames");
+    if (terrainCount > 2 && !layout.terrains)
+        throw ct::UsageError("The " + layoutName + " layout holds two terrains only");
+    if (settings.crossings > 1 && !layout.crossings)
+        throw ct::UsageError("The " + layoutName + " layout cannot hold several crossings per edge; use dual");
     if (!options.gameMaker.empty() && options.layout != ct::Layout::GameMaker && options.layout != ct::Layout::GameMaker16)
         throw ct::UsageError("--gamemaker needs --layout gamemaker or gamemaker16");
     if (!options.gml.empty() && options.layout != ct::Layout::Blob && options.layout != ct::Layout::GameMaker)
         throw ct::UsageError("--gml needs --layout blob or gamemaker");
-    if (!options.gml.empty() && options.variants > 1)
-        throw ct::UsageError("--gml uses a single variant");
+    if (!options.gml.empty() && (options.variants > 1 || settings.frames > 1 || terrainCount > 2))
+        throw ct::UsageError("--gml uses a single variant and frame of two terrains");
+    if (options.mask && terrainCount > 5)
+        throw ct::UsageError("--mask holds up to five terrains");
 
     const uint64_t firstSeed = options.seed ? *options.seed : randomSeed();
     for (int sheet = 1; sheet <= options.count; ++sheet) {
@@ -249,8 +336,7 @@ int run(int argc, char* argv[]) {
         generation.seed = firstSeed + (uint64_t)(sheet - 1);
         generation.kind = layout.kind;
         generation.variants = options.variants;
-        generation.colorSpace = settings.colorSpace;
-        generation.weights = ct::weightOptions(settings);
+        ct::applyTileSetSettings(settings, width, height, generation);
         const ct::TileSet set = ct::generateTileSet(inputs, generation);
 
         const fs::path output = withSuffix(options.output, sheet, options.count);
@@ -269,17 +355,17 @@ int run(int argc, char* argv[]) {
             std::cout << "Wrote " << path.string() << std::endl;
             if (!options.split)
                 continue;
-            const int digits = cells.size() > 100 ? 3 : 2;
+            const int digits = cells.size() > 1000 ? 4 : cells.size() > 100 ? 3 : 2;
             for (const ct::SheetCell& cell : cells) {
                 if (cell.id == ct::NO_TILE)
                     continue;
                 char suffix[16];
                 std::snprintf(suffix, sizeof suffix, "_%0*d", digits, cell.index);
-                ct::savePng(set.layerImage(cell.id, cell.variant, layer), appendToStem(path, suffix));
+                ct::savePng(set.layerImage(cell.id, cell.variant, layer, cell.frame), appendToStem(path, suffix));
             }
             std::cout << "Wrote each tile as " << appendToStem(path, "_<n>").string() << std::endl;
         }
-        writeExports(options, set, sheet, output);
+        writeExports(options, set, sheet, output, terrainNames(terrainPaths), settings.frameRate);
         if (!options.preview.empty()) {
             fs::path preview = withSuffix(options.preview, sheet, options.count);
             ct::savePng(ct::renderPreview(set), preview);

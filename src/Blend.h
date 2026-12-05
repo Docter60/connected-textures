@@ -46,6 +46,18 @@ Image blendImages(const Image& top, const Image& bottom, const Gradient& gradien
                   ColorSpace space = ColorSpace::Linear);
 
 
+/**
+ * Blends a stack of textures: textures[0] at the bottom, then each textures[t] over the result
+ * with weights[t - 1] (the weight of what is below). Like blendTile and blendImages, which it
+ * uses for two textures; pixels that end up pure are copied exactly.
+ *
+ * @param textures at least two images of the same size, channel count and depth
+ * @param weights one gradient fewer than textures
+ */
+Image blendStack(const std::vector<const Image*>& textures, const std::vector<const Gradient*>& weights, MapKind kind,
+                 ColorSpace space = ColorSpace::Linear);
+
+
 /** Per-pixel heights in [0, 1] */
 struct HeightMap {
     int width = 0;
@@ -93,5 +105,13 @@ void shapeWeights(Gradient& weights, const HeightMap* top, const HeightMap* bott
  * The top texture's share of each pixel as a 16-bit grey image: white = top, black = bottom
  */
 Image weightImage(const Gradient& weights);
+
+/**
+ * The shares of a stack of seams as a 16-bit image, a channel per seam (white = the terrain above
+ * the seam); two seams give three channels, the last one black
+ *
+ * @throws std::invalid_argument for more than four seams
+ */
+Image weightImage(const std::vector<const Gradient*>& weights);
 
 } // namespace ct

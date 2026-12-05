@@ -186,6 +186,19 @@ if(BUILD_TESTING)
                      --tiled ${CT_TEST_OUT}/export_gm.tsx --godot ${CT_TEST_OUT}/export_gm.tres
                      --gamemaker ${CT_TEST_OUT}/export_gm.txt --gml ${CT_TEST_OUT}/export_gm.gml)
     add_test(NAME cli_rejects_gml_for_dual COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/x.png --gml ${CT_TEST_OUT}/x.gml)
+    set(CT_TEST_TERRAINS --terrain ${CMAKE_CURRENT_SOURCE_DIR}/test/black128.png --terrain none
+                         --terrain ${CMAKE_CURRENT_SOURCE_DIR}/test/white128.png)
+    add_test(NAME cli_terrains
+             COMMAND ct ${CT_TEST_TERRAINS} -o ${CT_TEST_OUT}/terrains.png --mask --preview ${CT_TEST_OUT}/terrains_preview.png
+                     --tiled ${CT_TEST_OUT}/terrains.tsx --godot ${CT_TEST_OUT}/terrains.tres --json ${CT_TEST_OUT}/terrains.json)
+    add_test(NAME cli_layered_gamemaker
+             COMMAND ct ${CT_TEST_TERRAINS} -o ${CT_TEST_OUT}/layered.png --layout gamemaker --frames 2 --tide 0.02
+                     --gamemaker ${CT_TEST_OUT}/layered.txt --godot ${CT_TEST_OUT}/layered.tres)
+    add_test(NAME cli_crossings_and_frames
+             COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/crossings.png --crossings 3 --frames 2 --flow "1,0 0,0"
+                     --preview ${CT_TEST_OUT}/crossings_preview.png --tiled ${CT_TEST_OUT}/crossings.tsx)
+    add_test(NAME cli_rejects_terrains_for_legacy COMMAND ct ${CT_TEST_TERRAINS} -o ${CT_TEST_OUT}/x.png --layout legacy)
+    add_test(NAME cli_rejects_crossings_for_blob COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/x.png --layout blob --crossings 2)
     add_test(NAME cli_help COMMAND ct --help)
     add_test(NAME cli_version COMMAND ct --version)
     set_tests_properties(cli_version PROPERTIES PASS_REGULAR_EXPRESSION "^ct ${PROJECT_VERSION}")
@@ -194,6 +207,6 @@ if(BUILD_TESTING)
     add_test(NAME cli_rejects_bad_setting COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/x.png --seam 1.5)
     set_tests_properties(cli_rejects_missing_image cli_rejects_unknown_option cli_rejects_bad_setting
                      cli_rejects_variants_for_legacy cli_rejects_variants_for_gamemaker
-                     cli_rejects_gml_for_dual
+                     cli_rejects_gml_for_dual cli_rejects_terrains_for_legacy cli_rejects_crossings_for_blob
                          PROPERTIES WILL_FAIL TRUE)
 endif()

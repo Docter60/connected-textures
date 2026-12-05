@@ -8,6 +8,7 @@
 
 #include <filesystem>
 #include <string>
+#include <vector>
 
 #include "TileSet.h"
 
@@ -20,12 +21,15 @@ namespace fs = std::filesystem;
  * What the exported files refer to
  */
 struct ExportInfo {
-    std::string name = "terrain";      ///< name of the tile set
-    std::string topName = "top";       ///< name of the top texture's terrain
-    std::string bottomName = "bottom"; ///< name of the bottom texture's terrain
-    std::string image;                 ///< path of the sheet image, as written into the file
+    std::string name = "terrain";          ///< name of the tile set
+    std::vector<std::string> terrainNames; ///< a name per terrain, lowest first; missing = "terrain N"
+    std::string image;                     ///< path of the sheet image, as written into the file
     int imageWidth = 0;
     int imageHeight = 0;
+    double frameRate = 8.0;                ///< animation frames per second
+
+    /** The name of terrain t */
+    std::string terrainName(int t) const;
 };
 
 
@@ -38,28 +42,40 @@ std::string relativeImagePath(const fs::path& file, const fs::path& image);
 
 /**
  * A Tiled tile set (.tsx) for the sheet, with a Wang set for automatic terrain painting: a corner
- * set for corner tiles, or a mixed set for blob tiles. Variants become alternatives that Tiled
- * picks at random. Tiled cannot mark a blob tile with no neighbours, so the isolated tile and the
- * plain bottom tile are left out of the Wang set.
+ * set for corner tiles, with a colour per terrain (the highest first), or a mixed set for blob
+ * tiles. Variants become alternatives that Tiled picks at random, and frames become tile
+ * animations. Tiles for other crossings than the first are left out of the Wang set (Tiled cannot
+ * keep neighbours' crossings in step). Tiled cannot mark a blob tile with no neighbours, so the
+ * isolated tile and the plain bottom tile are left out too.
  */
 std::string tiledTileset(const TileSet& set, Layout layout, const ExportInfo& info);
 
 
 /**
  * A Godot 4 TileSet resource (.tres) with a terrain set: "Match Corners" for corner tiles, with
- * a terrain for each texture, or "Match Corners and Sides" for blob tiles, with the top texture
- * as the terrain. Variants become alternatives with equal probability.
+ * a terrain for each texture (the highest first), or "Match Corners and Sides" for blob tiles,
+ * with a terrain for each texture drawn over the one below. Variants become alternatives with
+ * equal probability, and frames become tile animations. As in Tiled, only tiles with the first
+ * crossing on every edge take part in terrain painting.
  */
 std::string godotTileset(const TileSet& set, Layout layout, const ExportInfo& info);
 
 
 /**
  * Instructions and the "autoTileSets" entry of a GameMaker tile set (.yy), for the gamemaker
- * and gamemaker16 layouts
+ * and gamemaker16 layouts. Layered sets get an auto tile per terrain.
  *
  * @throws std::invalid_argument for other layouts
  */
 std::string gameMakerAutoTile(const TileSet& set, Layout layout, const ExportInfo& info);
+
+
+/**
+ * A description of the sheet as JSON, for custom engines and tools: the tile size and sheet
+ * layout, and for every tile its position, id, variant and frame, plus its corner terrains and
+ * edge crossings (corner tiles) or neighbours and terrain (blob tiles)
+ */
+std::string sheetJson(const TileSet& set, Layout layout, const ExportInfo& info);
 
 
 /**

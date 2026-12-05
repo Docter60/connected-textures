@@ -50,6 +50,13 @@ def main():
         loaded = ct.load_image(path)
         assert loaded.data == sheet.data
 
+    # Three terrains, crossings and a transparent terrain
+    grey = solid(32, 32, [128, 128, 128])
+    three = ct.generate_terrains([bottom, grey, top], seed=4, crossings=2, crossing_spread=0.08)
+    assert len(three.tile_ids) > 81
+    layered = ct.generate_terrains([None, grey, top], layout="gamemaker", seed=4)
+    assert len(layered.tile_ids) == 47 * 2 + 1 and layered.sheet().channels == 4
+
     expect_error(lambda: ct.generate(top, bottom, layout="hexagons"))
     expect_error(lambda: ct.generate(top, bottom, seam=2))
     expect_error(lambda: ct.generate(top, solid(16, 16, [0, 0, 0])))

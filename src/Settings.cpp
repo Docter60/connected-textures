@@ -88,7 +88,8 @@ const char* curveName(CurveStyle style) {
 
 bool isSettingKey(const std::string& key) {
     static const char* keys[] = {"seam", "blend", "roughness", "samples", "curve", "waves", "scale", "octaves",
-                                 "diagonals", "colorspace", "height", "dither",
+                                 "diagonals", "colorspace", "height", "dither", "crossings", "crossing-spread",
+                                 "frames", "tide", "framerate", "flow",
                                  "seamHeight", "steepness", "variance", "sampleCount"};
     return std::find(std::begin(keys), std::end(keys), key) != std::end(keys);
 }
@@ -159,6 +160,37 @@ void applySetting(Settings& settings, const std::string& key, const std::string&
             settings.dither = Dither::Noise;
         else
             throw std::invalid_argument("dither must be \"none\", \"ordered\" or \"noise\", not \"" + value + "\"");
+    } else if (key == "crossings") {
+        int crossings = parseNumber<int>(key, value);
+        if (crossings < 1 || crossings > 4)
+            throw std::invalid_argument("crossings must be between 1 and 4");
+        settings.crossings = crossings;
+    } else if (key == "crossing-spread") {
+        settings.crossingSpread = parseLength(key, value, false);
+    } else if (key == "frames") {
+        int frames = parseNumber<int>(key, value);
+        if (frames < 1 || frames > 64)
+            throw std::invalid_argument("frames must be between 1 and 64");
+        settings.frames = frames;
+    } else if (key == "tide") {
+        settings.tide = parseLength(key, value, false);
+    } else if (key == "framerate") {
+        double rate = parseNumber<double>(key, value);
+        if (!(rate > 0.0))
+            throw std::invalid_argument("framerate must be above 0");
+        settings.frameRate = rate;
+    } else if (key == "flow") {
+        // Pairs "dx,dy" separated by spaces, one per terrain, lowest first
+        std::vector<std::array<double, 2>> flow;
+        std::istringstream in(value);
+        std::string pair;
+        while (in >> pair) {
+            size_t comma = pair.find(',');
+            if (comma == std::string::npos)
+                throw std::invalid_argument("flow needs \"dx,dy\" pairs, one per terrain, not \"" + value + "\"");
+            flow.push_back({parseNumber<double>(key, pair.substr(0, comma)), parseNumber<double>(key, pair.substr(comma + 1))});
+        }
+        settings.flow = flow;
     } else {
         throw std::invalid_argument("Unknown setting \"" + key + "\"");
     }
@@ -236,7 +268,29 @@ void writeSettingsFile(const Settings& settings, const fs::path& path) {
            "height = " << formatNumber(settings.height) << "\n"
            "\n"
            "# Pixel-art transitions: none (smooth), ordered (Bayer pattern) or noise\n"
-           "dither = " << ditherName(settings.dither) << "\n";
+           "dither = " << ditherName(settings.dither) << "\n"
+           "\n"
+           "# Points at which seams may cross each tile edge (1-4); more vary coastlines (dual layout)\n"
+           "crossings = " << settings.crossings << "\n"
+           "\n"
+           "# Distance of the outermost crossing points from the seam\n"
+           "crossing-spread = " << formatLength(settings.crossingSpread) << "\n"
+           "\n"
+           "# Animation frames (1 = still); seams move through a loop\n"
+           "frames = " << settings.frames << "\n"
+           "\n"
+           "# How far the seams move to and fro over the animation, like a tide\n"
+           "tide = " << formatLength(settings.tide) << "\n"
+           "\n"
+           "# Animation frames per second, for engine files\n"
+           "framerate = " << formatNumber(settings.frameRate) << "\n"
+           "\n"
+           "# Texture movement over the animation, per terrain (lowest first) as dx,dy in texture\n"
+           "# sizes, for example \"0,1 0,0\" for a bottom texture flowing down\n"
+           "flow =";
+    for (const auto& f : settings.flow)
+        out << " " << formatNumber(f[0]) << "," << formatNumber(f[1]);
+    out << "\n";
     if (!out)
         throw std::runtime_error("Could not write settings file " + path.string());
 }
@@ -247,6 +301,18 @@ WeightOptions weightOptions(const Settings& settings) {
     options.height = settings.height;
     options.dither = settings.dither;
     return options;
+}
+
+
+void applyTileSetSettings(const Settings& settings, int width, int height, TileSetOptions& options) {
+    const int tileSize = std::min(width, height);
+    options.crossings = settings.crossings;
+    options.crossingSpread = settings.crossingSpread.fraction(tileSize);
+    options.frames = settings.frames;
+    options.tide = settings.tide.fraction(tileSize);
+    options.flow = settings.flow;
+    options.colorSpace = settings.colorSpace;
+    options.weights = weightOptions(settings);
 }
 
 
@@ -275,6 +341,9 @@ GradientParams resolveSettings(const Settings& settings, int width, int height, 
     } else {
         params.roughness = settings.roughness;
     }
+
+    params.spread = (settings.crossings > 1 ? settings.crossingSpread.fraction(tileSize) : 0.0) +
+                    (settings.frames > 1 ? settings.tide.fraction(tileSize) : 0.0);
 
     std::vector<std::string> adjusted = validateParams(params);
     warnings.insert(warnings.end(), adjusted.begin(), adjusted.end());

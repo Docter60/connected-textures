@@ -582,8 +582,7 @@ void testExports() {
     TileSet corner = generateTileSet(top, bottom, options);
     ExportInfo info;
     info.name = "grass";
-    info.topName = "grass";
-    info.bottomName = "dirt & stones";
+    info.terrainNames = {"dirt & stones", "grass"};
     info.image = "../sheets/grass.png";
     info.imageWidth = 128;
     info.imageHeight = 64;
@@ -795,22 +794,21 @@ void testMapsAndMask() {
     CHECK(data.at(0, 0)[0] == 50);
 
     TileSetInputs inputs;
-    inputs.top = noiseImage(16, 16, 3, 1);
-    inputs.bottom = noiseImage(16, 16, 3, 2);
-    inputs.maps.push_back({"normal", MapKind::Normal, solidImage(16, 16, {128, 128, 255}), solidImage(16, 16, {255, 128, 128})});
-    inputs.maps.push_back({"height", MapKind::Data, noiseImage(16, 16, 1, 3), noiseImage(16, 16, 1, 4)});
+    inputs.terrains = {noiseImage(16, 16, 3, 2), noiseImage(16, 16, 3, 1)};
+    inputs.maps.push_back({"normal", MapKind::Normal, {solidImage(16, 16, {255, 128, 128}), solidImage(16, 16, {128, 128, 255})}});
+    inputs.maps.push_back({"height", MapKind::Data, {noiseImage(16, 16, 1, 4), noiseImage(16, 16, 1, 3)}});
     TileSetOptions options;
     options.params = makeParams(16, 16);
     TileSet set = generateTileSet(inputs, options);
     CHECK(set.layerCount() == 3 && set.mapNames.size() == 2 && set.mapNames[1] == "height");
-    CHECK(set.image(15, 0, 2).pixels == inputs.maps[1].top.pixels);
+    CHECK(set.layerImage(15, 0, 2).pixels == inputs.maps[1].images[1].pixels);
     Image heights = composeSheet(set, Layout::Dual, 2);
     CHECK(heights.channels == 1 && heights.width == 64);
     Image mask = composeSheet(set, Layout::Dual, MASK_LAYER);
     CHECK(mask.depth == 16 && mask.channels == 1);
     CHECK(mask.sample(16 * 3 + 8, 0, 0) == 65535 && mask.sample(8, 8, 0) == 0); // mask 3's top edge, mask 0
 
-    inputs.maps[1].top = noiseImage(8, 8, 1, 3);
+    inputs.maps[1].images[1] = noiseImage(8, 8, 1, 3);
     CHECK(throws<std::invalid_argument>([&] { generateTileSet(inputs, options); }));
 }
 
@@ -835,6 +833,113 @@ void testBlending() {
     CHECK(blendTile(a, b, constantGradient(4, 4, 1.0f)).pixels == b.pixels);
 
     CHECK(throws<std::invalid_argument>([&] { blendTile(red, blue, constantGradient(4, 4, 0.5f)); }));
+}
+
+
+/** A random map grid of terrain digits */
+std::vector<std::string> randomGrid(int columns, int rows, int terrains, unsigned seed) {
+    std::mt19937 rng(seed);
+    std::vector<std::string> grid(rows, std::string(columns, '0'));
+    for (std::string& row : grid)
+        for (char& c : row)
+            c = (char)('0' + rng() % terrains);
+    return grid;
+}
+
+
+void testTerrainsAndCrossings() {
+    const int size = 32;
+    Image black = solidImage(size, size, {0}), grey = solidImage(size, size, {128}), white = solidImage(size, size, {255});
+
+    // Tile counts and ids
+    auto countFor = [&](int terrains, int crossings) {
+        int count = 0;
+        for (int index = 0; index < terrains * terrains * terrains * terrains; ++index) {
+            int c[4] = {index % terrains, index / terrains % terrains, index / terrains / terrains % terrains,
+                        index / terrains / terrains / terrains};
+            int crossed = (c[0] != c[1]) + (c[1] != c[3]) + (c[2] != c[3]) + (c[0] != c[2]);
+            count += (int)std::lround(std::pow(crossings, crossed));
+        }
+        return count;
+    };
+    CHECK(countFor(2, 1) == 16 && countFor(3, 1) == 81 && countFor(2, 3) == 272);
+
+    TileSetInputs inputs;
+    inputs.terrains = {black, grey, white};
+    TileSetOptions options;
+    options.params = makeParams(size, size);
+    options.params.spread = 0.08 + 0.03;
+    validateParams(options.params);
+    options.crossings = 2;
+    options.crossingSpread = 0.08;
+    options.variants = 2;
+    options.frames = 3;
+    options.tide = 0.03;
+    options.seed = 11;
+    TileSet set = generateTileSet(inputs, options);
+    CHECK(set.terrains == 3 && set.crossings == 2 && (int)set.ids.size() == countFor(3, 2));
+    bool roundTrip = true;
+    for (int id : set.ids)
+        roundTrip = roundTrip && set.cornerId(set.cornerTile(id)) == id;
+    CHECK(roundTrip);
+    CornerTile uncrossed; // all corners terrain 0, so no edge may pick a crossing
+    uncrossed.edges[EDGE_TOP] = 1;
+    CHECK(set.cornerId(uncrossed) == NO_TILE);
+
+    // Maps join seamlessly in every frame, whatever crossings their edges pick
+    const std::vector<std::string> grid = randomGrid(17, 13, 3, 5);
+    for (int frame = 0; frame < 3; ++frame) {
+        auto [border, interior] = mapSteps(renderMap(set, grid, frame), size);
+        CHECK_MSG(border <= interior, "frame " << frame << ": border step " << border << " > interior step " << interior);
+    }
+    // Frames differ, variants differ, the plain tiles do not
+    const int straight = set.cornerId({{2, 2, 0, 0}, {0, 0, 0, 0}});
+    CHECK(set.image(straight, 0, 0).pixels != set.image(straight, 0, 1).pixels);
+    CHECK(set.image(straight, 0, 0).pixels != set.image(straight, 1, 0).pixels);
+    CHECK(set.image(0, 1, 2).pixels == black.pixels && set.image(set.cornerId({{1, 1, 1, 1}, {}}), 0, 1).pixels == grey.pixels);
+
+    // Sheets hold every tile of every variant and frame
+    int columns, rows;
+    sheetSize(set, Layout::Dual, columns, rows);
+    CHECK(columns == 9 * 2 * 2 * 3 && rows * 18 >= (int)set.ids.size());
+    Image mask = composeSheet(set, Layout::Dual, MASK_LAYER);
+    CHECK(mask.channels == 3 && mask.depth == 16);
+    CHECK(throws<std::invalid_argument>([&] { layoutBlock(set, Layout::Legacy); }));
+    CHECK(throws<std::invalid_argument>([&] { layoutBlock(set, Layout::GameMaker16); }));
+
+    // Three terrains, one crossing: a 9x9 block by corner index
+    options.crossings = 1;
+    options.frames = 1;
+    options.variants = 1;
+    TileSet three = generateTileSet(inputs, options);
+    CHECK(layoutBlock(three, Layout::Dual).columns == 9 && layoutBlock(three, Layout::Dual).rows == 9);
+
+    // A transparent bottom terrain gets an alpha channel
+    TileSetInputs clear;
+    clear.terrains = {Image(), white};
+    TileSet overlay = generateTileSet(clear, options);
+    CHECK(overlay.channels == 2 && overlay.image(0).sample(5, 5, 1) == 0 && overlay.image(15).sample(5, 5, 1) == 255);
+
+    // Layered blob sets: a block of 47 tiles per terrain over transparency, stacked in the map
+    options.kind = TileKind::Blob;
+    TileSet layered = generateTileSet(inputs, options);
+    CHECK(layered.layered && layered.ids.size() == 47 * 2 + 1 && layered.channels == 2);
+    CHECK(layered.blobTerrain(BLOB_LAYER_STRIDE + 255) == 2 && layered.blobTerrain(BLOB_EMPTY) == 0);
+    CHECK(layered.image(BLOB_LAYER_STRIDE + 255).sample(3, 3, 0) == 255 && layered.image(0).sample(0, 0, 1) == 0);
+    CHECK(layoutBlock(layered, Layout::GameMaker).rows == 13 && layoutBlock(layered, Layout::Blob).rows == 13);
+    auto [border, interior] = mapSteps(renderMap(layered, randomGrid(12, 9, 3, 6)), size);
+    CHECK_MSG(border <= interior, "layered: border step " << border << " > interior step " << interior);
+    CHECK(throws<std::invalid_argument>([&] { layoutBlock(layered, Layout::RpgMaker); }));
+
+    // Textures flow over the animation
+    options.kind = TileKind::Corner;
+    options.frames = 4;
+    options.flow = {{0.0, 0.0}, {1.0, 0.0}};
+    TileSetInputs moving;
+    moving.terrains = {black, noiseImage(size, size, 1, 7)};
+    TileSet flowing = generateTileSet(moving, options);
+    const Image& first = flowing.image(15, 0, 0), &second = flowing.image(15, 0, 1);
+    CHECK(second.sample(size / 4, 0, 0) == first.sample(0, 0, 0)); // a quarter tile per frame
 }
 
 
@@ -1076,8 +1181,11 @@ void testCommandLine() {
     CHECK(parse({"--variants", "4"}).variants == 4);
     CliOptions maps = parse({"--map", "normal=a.png,b.png", "--map=rough:data=c d.png,e.png", "--mask"});
     CHECK(maps.mask && maps.maps.size() == 2);
-    CHECK(maps.maps[0].name == "normal" && !maps.maps[0].kind && maps.maps[0].top == "a.png" && maps.maps[0].bottom == "b.png");
-    CHECK(maps.maps[1].name == "rough" && maps.maps[1].kind == MapKind::Data && maps.maps[1].top == "c d.png");
+    CHECK(maps.maps[0].name == "normal" && !maps.maps[0].kind && (maps.maps[0].paths == std::vector<fs::path>{"a.png", "b.png"}));
+    CHECK(maps.maps[1].name == "rough" && maps.maps[1].kind == MapKind::Data && maps.maps[1].paths[0] == "c d.png");
+    CliOptions terrains = parse({"--terrain", "a.png", "--terrain", "none", "--heights", "x.png,y.png", "--json", "t.json"});
+    CHECK((terrains.terrains == std::vector<fs::path>{"a.png", "none"}) && terrains.heights.size() == 2 && terrains.json == "t.json");
+    CHECK(throws<UsageError>([] { parse({"--heights", "x.png,,y.png"}); }));
     CHECK(throws<UsageError>([] { parse({"--map", "normal=a.png"}); }));
     CHECK(throws<UsageError>([] { parse({"--map", "mask=a.png,b.png"}); }));
     CHECK(throws<UsageError>([] { parse({"--map", "n:shiny=a.png,b.png"}); }));
@@ -1202,6 +1310,7 @@ int main() {
         {"height blending", testHeightBlending},
         {"maps and mask", testMapsAndMask},
         {"rendered map is seamless", testRenderedMapIsSeamless},
+        {"terrains and crossings", testTerrainsAndCrossings},
         {"image round trip", testImageRoundTrip},
         {"png formats", testPngFormats},
         {"convert image", testConvertImage},

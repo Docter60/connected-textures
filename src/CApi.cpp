@@ -151,8 +151,8 @@ void ct_image_free(ct_image* image) {
 }
 
 
-ct_tileset* ct_generate(const ct_image* top, const ct_image* bottom, const ct_settings* settings, const char* layout,
-                        int variants, uint64_t seed) {
+ct_tileset* ct_generate_terrains(const ct_image* const* terrains, int count, const ct_settings* settings,
+                                 const char* layout, int variants, uint64_t seed) {
     return guarded(
         [&] {
             std::optional<ct::Layout> found = ct::findLayout(layout ? layout : "dual");
@@ -161,32 +161,61 @@ ct_tileset* ct_generate(const ct_image* top, const ct_image* bottom, const ct_se
             const ct::LayoutInfo& info = ct::layoutInfo(*found);
             if (variants > 1 && !info.variants)
                 throw std::invalid_argument(std::string("the ") + info.name + " layout cannot hold several variants");
+            if (!terrains || count < 2 || count > 8)
+                throw std::invalid_argument("a tile set needs two to eight terrains");
 
-            ct::Image a = toImage(top), b = toImage(bottom);
-            const int channels = std::max(a.channels, b.channels), depth = std::max(a.depth, b.depth);
+            // Convert every texture to the largest channel count and depth; NULL is transparent
+            std::vector<ct::Image> images;
+            int channels = 0, depth = 0;
+            for (int t = 0; t < count; ++t) {
+                images.push_back(terrains[t] ? toImage(terrains[t]) : ct::Image());
+                channels = std::max(channels, images.back().channels);
+                depth = std::max(depth, images.back().depth);
+            }
             ct::TileSetInputs inputs;
-            inputs.top = ct::convertImage(a, channels, depth);
-            inputs.bottom = ct::convertImage(b, channels, depth);
-            if (inputs.top.width != inputs.bottom.width || inputs.top.height != inputs.bottom.height)
-                throw std::invalid_argument("the textures must be the same size");
+            const ct::Image* first = nullptr;
+            for (const ct::Image& image : images) {
+                if (image.empty()) {
+                    inputs.terrains.emplace_back();
+                    continue;
+                }
+                if (first && (image.width != first->width || image.height != first->height))
+                    throw std::invalid_argument("the textures must be the same size");
+                if (!first)
+                    first = &image;
+                inputs.terrains.push_back(ct::convertImage(image, channels, depth));
+            }
+            if (!first)
+                throw std::invalid_argument("at least one terrain needs a texture");
 
             const ct::Settings defaults;
             const ct::Settings& s = settings ? settings->settings : defaults;
             std::vector<std::string> warnings;
             ct::TileSetOptions options;
-            options.params = ct::resolveSettings(s, inputs.top.width, inputs.top.height, warnings);
+            options.params = ct::resolveSettings(s, first->width, first->height, warnings);
             options.seed = seed;
             options.kind = info.kind;
             options.variants = variants;
-            options.colorSpace = s.colorSpace;
-            options.weights = ct::weightOptions(s);
+            ct::applyTileSetSettings(s, first->width, first->height, options);
 
             auto result = std::make_unique<ct_tileset>();
             result->set = ct::generateTileSet(inputs, options);
             result->layout = *found;
+            ct::layoutBlock(result->set, *found); // fails if the layout cannot hold the set
             return result.release();
         },
         (ct_tileset*)nullptr);
+}
+
+
+ct_tileset* ct_generate(const ct_image* top, const ct_image* bottom, const ct_settings* settings, const char* layout,
+                        int variants, uint64_t seed) {
+    if (!top || !bottom) {
+        return guarded([]() -> ct_tileset* { throw std::invalid_argument("missing top or bottom image"); },
+                       (ct_tileset*)nullptr);
+    }
+    const ct_image* terrains[2] = {bottom, top};
+    return ct_generate_terrains(terrains, 2, settings, layout, variants, seed);
 }
 
 
@@ -213,7 +242,7 @@ int ct_render_map(const ct_tileset* set, const char* const* rows, int row_count,
             if (!set || !rows || row_count < 0)
                 throw std::invalid_argument("missing tile set or rows");
             std::vector<std::string> grid(rows, rows + row_count);
-            fromImage(ct::renderMap(set->set, grid), out);
+            fromImage(ct::renderMap(set->set, grid, 0), out);
             return 1;
         },
         0);
@@ -237,7 +266,7 @@ int ct_tile_image(const ct_tileset* set, int id, int variant, int layer, ct_imag
         [&] {
             if (!set)
                 throw std::invalid_argument("missing tile set");
-            fromImage(set->set.layerImage(id, variant, layer), out);
+            fromImage(set->set.layerImage(id, variant, layer, 0), out);
             return 1;
         },
         0);

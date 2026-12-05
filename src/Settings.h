@@ -5,6 +5,7 @@
  */
 #pragma once
 
+#include <array>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -48,6 +49,13 @@ struct Settings {
     ColorSpace colorSpace = ColorSpace::Linear;
     double height = 0.0;
     Dither dither = Dither::None;
+    int crossings = 1;
+    Length crossingSpread{0.1, false};
+    int frames = 1;
+    Length tide{0.0, false};
+    double frameRate = 8.0;
+    /** Per terrain, lowest first: texture movement over the animation, in texture sizes */
+    std::vector<std::array<double, 2>> flow;
 };
 
 
@@ -84,6 +92,13 @@ void writeSettingsFile(const Settings& settings, const fs::path& path);
 
 /** The height blending and dithering settings */
 WeightOptions weightOptions(const Settings& settings);
+
+
+/**
+ * Copies the settings that are not gradient parameters (crossings, animation, colour space,
+ * weights) into tile set options, converting lengths for a tile size
+ */
+void applyTileSetSettings(const Settings& settings, int width, int height, TileSetOptions& options);
 
 
 /**

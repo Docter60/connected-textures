@@ -162,6 +162,93 @@ Image blendImages(const Image& top, const Image& bottom, const Gradient& gradien
 }
 
 
+Image blendStack(const std::vector<const Image*>& textures, const std::vector<const Gradient*>& weights, MapKind kind,
+                 ColorSpace space) {
+    const size_t n = textures.size();
+    if (n < 2 || weights.size() != n - 1)
+        throw std::invalid_argument("blendStack: needs two or more textures and a gradient between each");
+    if (n == 2)
+        return kind == MapKind::Color ? blendTile(*textures[1], *textures[0], *weights[0], space)
+                                      : blendImages(*textures[1], *textures[0], *weights[0], kind, space);
+    const Image& first = *textures[0];
+    for (size_t t = 0; t < n; ++t) {
+        const Image& image = *textures[t];
+        if (image.width != first.width || image.height != first.height || image.channels != first.channels ||
+            image.depth != first.depth)
+            throw std::invalid_argument("blendStack: textures must have the same size, channel count and depth");
+        if (t > 0 && (weights[t - 1]->width != first.width || weights[t - 1]->height != first.height))
+            throw std::invalid_argument("blendStack: gradient size does not match the textures");
+    }
+
+    const int channels = first.channels;
+    const bool hasAlpha = channels == 2 || channels == 4;
+    const int colorChannels = hasAlpha ? channels - 1 : channels;
+    const bool color = kind == MapKind::Color;
+    const bool normal = kind == MapKind::Normal && channels >= 3;
+    const SampleCodec& colorCodec = SampleCodec::get(first.depth, color && space == ColorSpace::Linear);
+    const SampleCodec& plain = SampleCodec::get(first.depth, false);
+    const size_t pixelBytes = first.bytesPerPixel();
+
+    Image out(first.width, first.height, channels, first.depth);
+    for (int y = 0; y < out.height; ++y) {
+        for (int x = 0; x < out.width; ++x) {
+            // Start from the highest terrain that covers the pixel completely
+            size_t start = 0;
+            for (size_t t = n - 1; t >= 1; --t) {
+                if (weights[t - 1]->at(x, y) <= 0.0f) {
+                    start = t;
+                    break;
+                }
+            }
+            bool pure = true;
+            for (size_t t = start + 1; t < n; ++t)
+                pure = pure && weights[t - 1]->at(x, y) >= 1.0f;
+            if (pure) {
+                std::memcpy(out.at(x, y), textures[start]->at(x, y), pixelBytes);
+                continue;
+            }
+
+            // Mix upwards; colours premultiplied by alpha, with a plain mix kept for full transparency
+            float alpha = 1.0f, premultiplied[4] = {}, mixed[4] = {};
+            auto sampleOf = [&](size_t t, int c) {
+                const SampleCodec& codec = color && c < colorChannels ? colorCodec : plain;
+                return codec.toFloat[textures[t]->sample(x, y, c)];
+            };
+            for (size_t t = start; t < n; ++t) {
+                const float r = t == start ? 0.0f : weights[t - 1]->at(x, y);
+                const float a = color && hasAlpha ? sampleOf(t, channels - 1) : 1.0f;
+                for (int c = 0; c < channels; ++c) {
+                    float v = sampleOf(t, c);
+                    if (normal && c < 3)
+                        v = v * 2.0f - 1.0f;
+                    mixed[c] = (1.0f - r) * v + r * mixed[c];
+                    if (color && c < colorChannels)
+                        premultiplied[c] = (1.0f - r) * a * v + r * premultiplied[c];
+                }
+                alpha = (1.0f - r) * a + r * alpha;
+            }
+            int c = 0;
+            if (normal) {
+                float length = std::sqrt(mixed[0] * mixed[0] + mixed[1] * mixed[1] + mixed[2] * mixed[2]);
+                for (; c < 3; ++c) {
+                    float v = length > 0.0f ? mixed[c] / length : (c == 2 ? 1.0f : 0.0f);
+                    out.setSample(x, y, c, plain.encode(v * 0.5f + 0.5f));
+                }
+            }
+            for (; c < channels; ++c) {
+                if (color && c < colorChannels)
+                    out.setSample(x, y, c, colorCodec.encode(alpha > 0.0f ? premultiplied[c] / alpha : mixed[c]));
+                else if (color && hasAlpha)
+                    out.setSample(x, y, c, plain.encode(alpha));
+                else
+                    out.setSample(x, y, c, plain.encode(mixed[c]));
+            }
+        }
+    }
+    return out;
+}
+
+
 HeightMap heightMap(const Image& image) {
     HeightMap map;
     map.width = image.width;
@@ -242,6 +329,21 @@ Image weightImage(const Gradient& weights) {
     for (int y = 0; y < weights.height; ++y)
         for (int x = 0; x < weights.width; ++x)
             image.setSample(x, y, 0, (unsigned)std::lround((1.0f - weights.at(x, y)) * 65535.0f));
+    return image;
+}
+
+
+Image weightImage(const std::vector<const Gradient*>& weights) {
+    if (weights.empty() || weights.size() > 4)
+        throw std::invalid_argument("weight images hold one to four seams");
+    if (weights.size() == 1)
+        return weightImage(*weights[0]);
+    const Gradient& first = *weights[0];
+    Image image(first.width, first.height, weights.size() == 2 ? 3 : (int)weights.size(), 16);
+    for (size_t t = 0; t < weights.size(); ++t)
+        for (int y = 0; y < first.height; ++y)
+            for (int x = 0; x < first.width; ++x)
+                image.setSample(x, y, (int)t, (unsigned)std::lround((1.0f - weights[t]->at(x, y)) * 65535.0f));
     return image;
 }
 

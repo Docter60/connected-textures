@@ -106,6 +106,16 @@ CT_API void ct_image_free(ct_image* image);
 CT_API ct_tileset* ct_generate(const ct_image* top, const ct_image* bottom, const ct_settings* settings,
                                const char* layout, int variants, uint64_t seed);
 
+/**
+ * Generates a tile set from two to eight terrains, lowest first. A NULL texture is a
+ * transparent terrain. Corner layouts get a tile for every combination of terrains; blob
+ * layouts with more than two terrains are layered (see the README).
+ *
+ * @return the tile set, or NULL on failure
+ */
+CT_API ct_tileset* ct_generate_terrains(const ct_image* const* terrains, int count, const ct_settings* settings,
+                                        const char* layout, int variants, uint64_t seed);
+
 CT_API void ct_tileset_free(ct_tileset* set);
 
 /**
@@ -126,7 +136,8 @@ CT_API int ct_render_map(const ct_tileset* set, const char* const* rows, int row
 
 /**
  * Number of tiles in a variant, and the id of each. Ids are corner masks (0-15) for corner tile
- * sets, or neighbour masks (0-255, and 256 for the plain bottom tile) for blob tile sets.
+ * sets of two terrains, or neighbour masks (0-255, and 256 for the plain bottom tile) for blob
+ * tile sets; see ct::TileSet for sets of more terrains and crossings.
  */
 CT_API int ct_tile_count(const ct_tileset* set);
 CT_API int ct_tile_id(const ct_tileset* set, int index);
