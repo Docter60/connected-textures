@@ -83,7 +83,19 @@ void printUsage(std::ostream& out) {
            "      --unity              Unity rule tiles (2D Tilemap Extras): <output>.png.meta, which\n"
            "                           slices the sheet, and <output>_<terrain>.asset per terrain\n"
            "      --ldtk <path.ldtk>   LDtk project with an IntGrid layer whose auto rules paint the\n"
-           "                           tiles\n"
+           "                           tiles (and with --level, a level painted with it)\n"
+           "      --gamemaker-package <path.yymps>\n"
+           "                           GameMaker local package (Tools > Import Local Package): sheet,\n"
+           "                           tile set, scripts, and an object that draws the level\n"
+           "      --godot-project <folder>\n"
+           "                           a Godot 4 project that shows the tile set in a level\n"
+           "      --level <map.txt>    a level to draw: a row of terrain digits per line, one per\n"
+           "                           map point (corner layouts) or cell (blob, paths); the\n"
+           "                           packages use it, or the preview's map without it\n"
+           "      --level-out <path>   write the level for an engine, by extension: .tmx (Tiled\n"
+           "                           map; needs --tiled), .tscn (Godot scene; needs --godot),\n"
+           "                           .gml (GameMaker function; _gm1.gml for GameMaker 1), .png\n"
+           "                           (picture) or .txt; may be repeated\n"
            "Runtime shaders, which mix the textures in the game by the mask sheet (written too):\n"
            "      --godot-shader <path.gdshader>\n"
            "                           Godot 4 shader for a TileMapLayer (with --godot, also writes\n"
@@ -140,6 +152,11 @@ void printUsage(std::ostream& out) {
            "                           largest patch diameter (default 0.3)\n"
            "      --padding <px>       pixels around every tile in the sheet, repeating its edges,\n"
            "                           against texture bleeding (default 0)\n"
+           "      --tileable <length>  cross-fade textures that do not tile with themselves moved by\n"
+           "                           half, in a band this wide at their edges (default 0 = off)\n"
+           "      --normal-map <n>     also write a normal map sheet <output>_normal.png for 2D\n"
+           "                           lighting, this strong (default 0 = none; 1 is gentle); the\n"
+           "                           Godot tile set then lights with it\n"
            "\n"
            "Decorations along the seams (colour only; lengths as above):\n"
            "      --edge-width <length>\n"
@@ -349,6 +366,14 @@ CliOptions parseCommandLine(int argc, const char* const argv[]) {
             options.json = value();
         } else if (name == "ldtk") {
             options.ldtk = value();
+        } else if (name == "level") {
+            options.level = value();
+        } else if (name == "level-out") {
+            options.levelOut.push_back(value());
+        } else if (name == "gamemaker-package") {
+            options.gameMakerPackage = value();
+        } else if (name == "godot-project") {
+            options.godotProject = value();
         } else if (name == "tile-seed") {
             // "id=seed" pairs separated by commas
             const std::string text = value();

@@ -70,6 +70,10 @@ struct CliOptions {
     fs::path json;      ///< sheet description to write
     bool unity = false; ///< write Unity rule tiles and import settings next to the sheet
     fs::path ldtk;      ///< LDtk project to write
+    fs::path level;     ///< --level: a painted map of terrains (see Level.h)
+    std::vector<fs::path> levelOut; ///< --level-out: the level for engines, by extension
+    fs::path gameMakerPackage; ///< GameMaker local package (.yymps) to write
+    fs::path godotProject;     ///< folder to write a Godot project into
     fs::path edgeTexture;  ///< texture for the band along the seams
     fs::path cliffTexture; ///< texture for cliff walls
     std::map<int, uint64_t> tileSeeds; ///< --tile-seed: seeds of single tiles by id

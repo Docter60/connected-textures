@@ -5,6 +5,7 @@
  */
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <thread>
 #include <chrono>
@@ -12,6 +13,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <iostream>
 #include <random>
 #include <sstream>
@@ -21,6 +23,8 @@
 
 #include "Cli.h"
 #include "Export.h"
+#include "Level.h"
+#include "Package.h"
 #include "Palette.h"
 #include "Scripts.h"
 #include "Image.h"
@@ -102,6 +106,13 @@ uint64_t randomSeed() {
 }
 
 
+std::string lowerCase(std::string text) {
+    for (char& c : text)
+        c = (char)std::tolower((unsigned char)c);
+    return text;
+}
+
+
 void writeText(const fs::path& path, const std::string& text) {
     std::ofstream out(path, std::ios::binary);
     out << text;
@@ -113,7 +124,8 @@ void writeText(const fs::path& path, const std::string& text) {
 
 /** Writes the engine and editor files that were asked for, for one sheet */
 void writeExports(const ct::CliOptions& options, const ct::TileSet& set, int sheet, const fs::path& output,
-                  const std::vector<std::string>& terrainNames, double frameRate, int padding) {
+                  const std::vector<std::string>& terrainNames, double frameRate, int padding,
+                  const ct::Image& colorSheet, const ct::LevelGrid* level, const fs::path& normalSheet) {
     ct::ExportInfo info;
     info.name = output.stem().string();
     info.terrainNames = terrainNames;
@@ -134,7 +146,10 @@ void writeExports(const ct::CliOptions& options, const ct::TileSet& set, int she
     }
     if (!options.godot.empty()) {
         fs::path file = target(options.godot);
+        if (!normalSheet.empty())
+            info.normalImage = ct::relativeImagePath(file, normalSheet);
         writeText(file, ct::godotTileset(set, options.layout, info));
+        info.normalImage.clear();
     }
     if (!options.gameMaker.empty()) {
         fs::path file = target(options.gameMaker);
@@ -159,13 +174,52 @@ void writeExports(const ct::CliOptions& options, const ct::TileSet& set, int she
     }
     if (!options.ldtk.empty()) {
         fs::path file = target(options.ldtk);
-        writeText(file, ct::ldtkProject(set, options.layout, info));
+        writeText(file, ct::ldtkProject(set, options.layout, info, level));
     }
     if (options.unity) {
         // Unity keeps import settings beside the image, and the rule tiles go with it
         info.image = output.filename().string();
         for (const ct::ExportFile& file : ct::unityRuleTiles(set, options.layout, info))
             writeText(output.parent_path() / file.path, file.text);
+    }
+
+    // The level, for engines and editors
+    for (const fs::path& path : options.levelOut) {
+        const fs::path file = withSuffix(path, sheet, options.count);
+        const std::string extension = lowerCase(file.extension().string());
+        if (extension == ".tmx") {
+            const fs::path tileset = withSuffix(options.tiled, sheet, options.count);
+            writeText(file, ct::tiledMap(set, options.layout, info, *level, ct::relativeImagePath(file, tileset)));
+        } else if (extension == ".tscn") {
+            const fs::path tres = withSuffix(options.godot, sheet, options.count);
+            writeText(file, ct::godotScene(set, options.layout, info, *level, ct::relativeImagePath(file, tres)));
+        } else if (extension == ".gml") {
+            const std::string name = file.stem().string();
+            const bool gm1 = name.size() > 4 && name.compare(name.size() - 4, 4, "_gm1") == 0;
+            writeText(file, ct::gmlLevel(*level, name, gm1));
+        } else if (extension == ".png") {
+            ct::savePng(ct::renderMap(set, *level), file);
+            std::cout << "Wrote " << file.string() << std::endl;
+        } else {
+            writeText(file, ct::levelText(*level));
+        }
+    }
+    if (!options.gameMakerPackage.empty()) {
+        const fs::path file = withSuffix(options.gameMakerPackage, sheet, options.count);
+        writeText(file, ct::zipArchive(ct::gameMakerPackage(set, options.layout, info, colorSheet, level)));
+    }
+    if (!options.godotProject.empty()) {
+        const fs::path folder = withSuffix(options.godotProject, sheet, options.count);
+        fs::create_directories(folder);
+        const ct::LevelGrid shown = level ? *level : ct::previewGrid(set);
+        for (const ct::PackageFile& file : ct::godotProject(set, options.layout, info, colorSheet, shown)) {
+            if (file.image.empty()) {
+                writeText(folder / file.path, file.text);
+            } else {
+                ct::savePng(file.image, folder / file.path);
+                std::cout << "Wrote " << (folder / file.path).string() << std::endl;
+            }
+        }
     }
 
     // Runtime shaders, and a Godot tile set for the mask sheet they draw with
@@ -284,6 +338,11 @@ void generate(ct::CliOptions options, std::vector<fs::path>& sheets) {
             break;
         }
     }
+    // Textures that do not tile are cross-faded at their edges first (tileable = band width)
+    const int tileableBand = width > 0 ? (int)std::lround(settings.tileable.fraction(std::min(width, height)) *
+                                                          std::min(width, height)) : 0;
+    for (ct::Image& terrain : inputs.terrains)
+        terrain = ct::makeTileable(terrain, tileableBand);
 
     for (const ct::MapOption& map : options.maps) {
         if ((int)map.paths.size() != terrainCount)
@@ -301,6 +360,8 @@ void generate(ct::CliOptions options, std::vector<fs::path>& sheets) {
                 throw ct::UsageError("--map images cannot be \"none\"");
         layer.images = loadImages(paths, options.depth, "The " + map.name + " maps");
         checkSize(layer.images[0], width, height, "The " + map.name + " maps");
+        for (ct::Image& image : layer.images)
+            image = ct::makeTileable(image, tileableBand);
         inputs.maps.push_back(std::move(layer));
     }
 
@@ -322,6 +383,7 @@ void generate(ct::CliOptions options, std::vector<fs::path>& sheets) {
             }
             ct::Image image = ct::loadImage(path, 1, 16);
             checkSize(image, width, height, "The height map " + path.string());
+            image = ct::makeTileable(image, tileableBand);
             inputs.heights.push_back(ct::heightMap(image));
         }
         if (settings.height <= 0.0)
@@ -397,6 +459,44 @@ void generate(ct::CliOptions options, std::vector<fs::path>& sheets) {
         throw ct::UsageError("--ldtk with blob and path layouts needs two terrains; use --layout dual for more");
     if (!options.ldtk.empty() && width != height)
         throw ct::UsageError("--ldtk needs square tiles");
+    // The level, and what it is written as
+    std::optional<ct::LevelGrid> level;
+    if (!options.level.empty()) {
+        std::ifstream in(options.level, std::ios::binary);
+        if (!in)
+            throw std::runtime_error("Could not read the level " + options.level.string());
+        std::ostringstream text;
+        text << in.rdbuf();
+        try {
+            level = ct::parseLevel(text.str());
+        } catch (const std::invalid_argument& e) {
+            throw ct::UsageError(options.level.string() + ": " + e.what());
+        }
+        for (const std::string& row : *level)
+            for (char c : row)
+                if (ct::levelTerrain(c) >= terrainCount)
+                    throw ct::UsageError(options.level.string() + ": terrain " + std::string(1, c) + " is not one of the " +
+                                         std::to_string(terrainCount) + " given");
+    }
+    for (const fs::path& path : options.levelOut) {
+        const std::string extension = lowerCase(path.extension().string());
+        if (!level)
+            throw ct::UsageError("--level-out needs --level");
+        if (extension == ".tmx" && options.tiled.empty())
+            throw ct::UsageError("--level-out " + path.string() + " (a Tiled map) needs --tiled for its tile set");
+        if (extension == ".tscn" && options.godot.empty())
+            throw ct::UsageError("--level-out " + path.string() + " (a Godot scene) needs --godot for its TileSet");
+        if (extension != ".tmx" && extension != ".tscn" && extension != ".gml" && extension != ".png" &&
+            extension != ".txt")
+            throw ct::UsageError("--level-out writes .tmx, .tscn, .gml, .png or .txt files, not " + path.string());
+        if (rpgMaker && extension != ".png" && extension != ".txt")
+            throw ct::UsageError("RPG Maker builds its maps from the autotile itself; use another layout for levels");
+    }
+    if (!options.gameMakerPackage.empty() && (rpgMaker || options.isometric))
+        throw ct::UsageError("--gamemaker-package is for square tiles in layouts other than RPG Maker's");
+    if (!options.godotProject.empty() && rpgMaker)
+        throw ct::UsageError("--godot-project needs a layout other than RPG Maker's");
+
     const bool shaders = !options.godotShader.empty() || !options.gmShader.empty() || !options.glsl.empty();
     if (options.isometric) {
         if (width != height)
@@ -459,6 +559,8 @@ void generate(ct::CliOptions options, std::vector<fs::path>& sheets) {
             layers.emplace_back((int)m + 1, appendToStem(output, "_" + set.mapNames[m]));
         if (options.mask)
             layers.emplace_back(ct::MASK_LAYER, appendToStem(output, "_mask"));
+        if (settings.normalMap > 0.0)
+            layers.emplace_back(ct::NORMAL_LAYER, appendToStem(output, "_normal"));
 
         // Colours snapped to a palette, given or made from this sheet, are written as indexed PNGs
         const ct::Image colorSheet = ct::composeSheet(set, options.layout, 0, settings.padding);
@@ -499,7 +601,9 @@ void generate(ct::CliOptions options, std::vector<fs::path>& sheets) {
             }
             std::cout << "Wrote each tile as " << appendToStem(path, "_<n>").string() << std::endl;
         }
-        writeExports(options, set, sheet, output, terrainNames(terrainPaths), settings.frameRate, settings.padding);
+        writeExports(options, set, sheet, output, terrainNames(terrainPaths), settings.frameRate, settings.padding,
+                     colorSheet, level ? &*level : nullptr,
+                     settings.normalMap > 0.0 ? appendToStem(output, "_normal") : fs::path());
         if (!options.preview.empty()) {
             fs::path preview = withSuffix(options.preview, sheet, options.count);
             saveColor(ct::renderPreview(set), preview);

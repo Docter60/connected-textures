@@ -114,7 +114,7 @@ bool isSettingKey(const std::string& key) {
                                  "diagonals", "colorspace", "height", "dither", "crossings", "crossing-spread",
                                  "frames", "tide", "framerate", "flow", "padding", "edge-width", "edge-offset",
                                  "edge-softness", "edge-color", "shade-width", "shade", "cliff", "cliff-shade", "follow", "patches",
-                                 "patch-size",
+                                 "patch-size", "tileable", "normal-map",
                                  "seamHeight", "steepness", "variance", "sampleCount"};
     return std::find(std::begin(keys), std::end(keys), key) != std::end(keys);
 }
@@ -204,6 +204,16 @@ void applySetting(Settings& settings, const std::string& key, const std::string&
         if (!(rate > 0.0))
             throw std::invalid_argument("framerate must be above 0");
         settings.frameRate = rate;
+    } else if (key == "tileable") {
+        Length length = parseLength(key, value, false);
+        if (!(length.value >= 0.0) || (!length.pixels && length.value > 0.5))
+            throw std::invalid_argument("tileable must be between 0 and 0.5 (or a number of pixels)");
+        settings.tileable = length;
+    } else if (key == "normal-map") {
+        double strength = parseNumber<double>(key, value);
+        if (!(strength >= 0.0 && strength <= 20.0))
+            throw std::invalid_argument("normal-map must be between 0 and 20");
+        settings.normalMap = strength;
     } else if (key == "padding") {
         int padding = parseNumber<int>(key, value);
         if (padding < 0 || padding > 64)
@@ -384,7 +394,15 @@ void writeSettingsFile(const Settings& settings, const fs::path& path) {
            "# Patches of a neighbouring terrain in every variant but the first of the plain tiles,\n"
            "# and their largest size\n"
            "patches = " << settings.patches << "\n"
-           "patch-size = " << formatLength(settings.patchSize) << "\n";
+           "patch-size = " << formatLength(settings.patchSize) << "\n"
+           "\n"
+           "# Textures that do not tile: the width of the band at their edges in which each is\n"
+           "# cross-faded with itself moved by half its size, so it tiles (0 = they tile already)\n"
+           "tileable = " << formatLength(settings.tileable) << "\n"
+           "\n"
+           "# A normal map sheet for 2D lighting, from the terrains' heights and the textures'\n"
+           "# brightness: its strength (0 = none; 1 is gentle)\n"
+           "normal-map = " << formatNumber(settings.normalMap) << "\n";
     if (!out)
         throw std::runtime_error("Could not write settings file " + path.string());
 }
@@ -403,6 +421,8 @@ void applyTileSetSettings(const Settings& settings, int width, int height, TileS
     options.crossings = settings.crossings;
     options.crossingSpread = settings.crossingSpread.fraction(tileSize);
     options.frames = settings.frames;
+    if (settings.normalMap > 0.0)
+        options.normalStrength = settings.normalMap;
     options.tide = settings.tide.fraction(tileSize);
     options.flow = settings.flow;
     options.colorSpace = settings.colorSpace;

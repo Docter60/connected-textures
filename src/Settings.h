@@ -69,6 +69,10 @@ struct Settings {
     double follow = 0.0; ///< how strongly seams follow the textures' cracks (corner tiles)
     int patches = 0;     ///< patches of a neighbouring terrain in plain tile variants
     Length patchSize{0.3, false};
+    /** Width of the band in which textures that do not tile are cross-faded so they do (0 = off) */
+    Length tileable{0.0, false};
+    /** Strength of a generated normal map sheet for 2D lighting (0 = none) */
+    double normalMap = 0.0;
 };
 
 

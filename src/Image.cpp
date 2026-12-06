@@ -45,6 +45,33 @@ void Image::blit(const Image& src, int srcX, int srcY, int w, int h, int x, int 
 }
 
 
+Image makeTileable(const Image& image, int band) {
+    if (image.empty() || band <= 0)
+        return image;
+    band = std::min(band, std::min(image.width, image.height) / 2);
+    // Weight of the image itself at distance d from the nearest edge: 0 at the edge, 1 past the band
+    auto weight = [&](int position, int length) {
+        const double d = std::min(position + 0.5, length - position - 0.5);
+        const double t = std::clamp(d / band, 0.0, 1.0);
+        return t * t * (3.0 - 2.0 * t);
+    };
+    auto pass = [&](const Image& in, bool across) {
+        Image out(in.width, in.height, in.channels, in.depth);
+        for (int y = 0; y < in.height; ++y) {
+            for (int x = 0; x < in.width; ++x) {
+                const int mx = across ? (x + in.width / 2) % in.width : x;
+                const int my = across ? y : (y + in.height / 2) % in.height;
+                const double w = across ? weight(x, in.width) : weight(y, in.height);
+                for (int c = 0; c < in.channels; ++c)
+                    out.setSample(x, y, c, (unsigned)std::lround(w * in.sample(x, y, c) + (1.0 - w) * in.sample(mx, my, c)));
+            }
+        }
+        return out;
+    };
+    return pass(pass(image, true), false);
+}
+
+
 Image isometricImage(const Image& square, int columns, int rows, int isoWidth) {
     if (columns < 1 || rows < 1 || square.width % columns != 0 || square.height % rows != 0 ||
         square.width / columns != square.height / rows)

@@ -73,9 +73,100 @@ Image TileSet::layerImage(int id, int variant, int layer, int frame) const {
             pointers.push_back(&g);
         return isometric ? isometricImage(weightImage(pointers), 1, 1, tileWidth) : weightImage(pointers);
     }
+    if (layer == NORMAL_LAYER)
+        return normalImage(id, variant, frame);
     if (layer < 0 || layer >= layerCount())
         throw std::out_of_range("TileSet: no layer " + std::to_string(layer));
     return layers_[layer][index(id, variant, frame)];
+}
+
+
+Image TileSet::normalImage(int id, int variant, int frame) const {
+    const Image color = convertImage(image(id, variant, frame), 4, 8);
+    // How high the ground stands, 0 to 1: the terrains above the lowest that each pixel shows
+    const std::vector<Gradient>& seams = weights_[index(id, variant, frame)];
+    const Gradient& first = seams.at(0);
+    const double levels = layered ? 1.0 : std::max(1, terrains - 1);
+    const double base = layered && id != BLOB_EMPTY ? (blobTerrain(id) - 1) / std::max(1.0, terrains - 1.0) : 0.0;
+    Image square(first.width, first.height, 1, 16);
+    for (int y = 0; y < first.height; ++y) {
+        for (int x = 0; x < first.width; ++x) {
+            double level = 0.0;
+            for (const Gradient& g : seams)
+                level += 1.0 - g.at(x, y);
+            if (layered)
+                level = id == BLOB_EMPTY ? 0.0 : base + level / std::max(1.0, terrains - 1.0);
+            else
+                level /= levels;
+            square.setSample(x, y, 0, (unsigned)std::lround(std::clamp(level, 0.0, 1.0) * 65535.0));
+        }
+    }
+    // Isometric tiles: the level on the diamond, whose alpha marks the pixels on the ground
+    const Image levelImage = isometric ? isometricImage(square, 1, 1, tileWidth) : square;
+    const int w = color.width, h = color.height;
+    const double size = isometric ? squareSize : std::min(w, h);
+    const double strength = normalStrength;
+    std::vector<double> height((size_t)w * h, 0.0);
+    std::vector<char> ground((size_t)w * h, 1);
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            const size_t i = (size_t)y * w + x;
+            if (isometric)
+                ground[i] = levelImage.sample(x, y, 1) > 0;
+            const unsigned char* p = color.at(x, y);
+            const double luminance = (0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]) / 255.0;
+            // In pixels: a terrain stands a twentieth of a tile above the one below
+            height[i] = levelImage.sample(x, y, 0) / 65535.0 * size * 0.05 * std::max(1, terrains - 1) + luminance * size * 0.02;
+            if (p[3] == 0 && !layered)
+                ground[i] = 0;
+        }
+    }
+    // Slopes: central differences, one-sided at the tile's edges and the edges of the ground
+    // (so they match the neighbouring tile's), smoothed across
+    auto on = [&](int x, int y) { return x >= 0 && y >= 0 && x < w && y < h && ground[(size_t)y * w + x]; };
+    auto value = [&](int x, int y) { return height[(size_t)y * w + x]; };
+    auto slope = [&](int x, int y, int sx, int sy) {
+        if (!on(x, y))
+            return 0.0;
+        const bool before = on(x - sx, y - sy), after = on(x + sx, y + sy);
+        if (before && after)
+            return (value(x + sx, y + sy) - value(x - sx, y - sy)) / 2.0;
+        if (after)
+            return value(x + sx, y + sy) - value(x, y);
+        if (before)
+            return value(x, y) - value(x - sx, y - sy);
+        return 0.0;
+    };
+    auto smoothed = [&](int x, int y, int sx, int sy) {
+        // [1 2 1] across the slope's direction, over the pixels on the ground
+        const int px = sy, py = sx;
+        double sum = 2.0 * slope(x, y, sx, sy), weights = 2.0;
+        for (int side : {-1, 1}) {
+            if (on(x + side * px, y + side * py)) {
+                sum += slope(x + side * px, y + side * py, sx, sy);
+                weights += 1.0;
+            }
+        }
+        return sum / weights;
+    };
+    Image out(w, h, 4, 8);
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            const double dx = smoothed(x, y, 1, 0), dy = smoothed(x, y, 0, 1);
+            // Image y points down and the map's y up: the normal leans away from the rise
+            double nx = -dx * strength, ny = dy * strength, nz = 1.0;
+            const double length = std::sqrt(nx * nx + ny * ny + nz * nz);
+            nx /= length;
+            ny /= length;
+            nz /= length;
+            unsigned char* q = out.at(x, y);
+            q[0] = (unsigned char)std::lround((nx * 0.5 + 0.5) * 255.0);
+            q[1] = (unsigned char)std::lround((ny * 0.5 + 0.5) * 255.0);
+            q[2] = (unsigned char)std::lround((nz * 0.5 + 0.5) * 255.0);
+            q[3] = color.at(x, y)[3];
+        }
+    }
+    return out;
 }
 
 
@@ -359,6 +450,7 @@ TileSet generateTileSet(const TileSetInputs& inputs, const TileSetOptions& optio
     set.layered = options.kind != TileKind::Corner && n > 2;
     set.variants = options.variants;
     set.frames = options.frames;
+    set.normalStrength = options.normalStrength;
     set.tileWidth = width;
     set.tileHeight = height;
     set.depth = reference->depth;
@@ -922,7 +1014,7 @@ void blitOver(Image& dst, const Image& src, int x0, int y0) {
 } // namespace
 
 
-Image renderMap(const TileSet& set, const std::vector<std::string>& grid, int frame) {
+MapTiles mapTiles(const TileSet& set, const std::vector<std::string>& grid) {
     if (grid.size() < 2 || grid[0].size() < 2)
         throw std::invalid_argument("renderMap: the grid must be at least 2x2");
     for (const std::string& row : grid) {
@@ -940,26 +1032,14 @@ Image renderMap(const TileSet& set, const std::vector<std::string>& grid, int fr
         return (int)(positionHash((int64_t)column, (int64_t)row) % (uint32_t)set.variants);
     };
 
-    const int w = set.tileWidth, h = set.tileHeight;
-    // A map of columns x rows tiles: side by side, or diamonds on an isometric grid (columns
-    // down to the right, rows down to the left), drawn over each other at their transparent edges
-    auto newMap = [&](long columns, long rows) {
-        return set.isometric ? Image((int)(columns + rows) * w / 2, (int)(columns + rows) * h / 2, set.channels, set.depth)
-                             : Image(w * (int)columns, h * (int)rows, set.channels, set.depth);
-    };
-    auto place = [&](Image& map, const Image& tile, long column, long row, long rows, bool over) {
-        if (set.isometric)
-            blitOver(map, tile, (int)((column - row + rows - 1) * w / 2), (int)((column + row) * h / 2));
-        else if (over)
-            blitOver(map, tile, (int)column * w, (int)row * h);
-        else
-            map.blit(tile, (int)column * w, (int)row * h);
-    };
+    MapTiles out;
     if (set.kind != TileKind::Corner) {
         const bool paths = set.kind == TileKind::Path;
         const long columns = (long)grid[0].size(), rows = (long)grid.size();
-        Image map = newMap(columns, rows);
+        out.columns = (int)columns;
+        out.rows = (int)rows;
         const int layers = set.layered ? set.terrains - 1 : 1;
+        out.layers.assign(set.layered ? layers + 1 : 1, std::vector<MapTile>((size_t)(columns * rows)));
         for (int layer = 0; layer < layers; ++layer) {
             auto topAt = [&](long column, long row) {
                 return column >= 0 && row >= 0 && column < columns && row < rows &&
@@ -968,8 +1048,9 @@ Image renderMap(const TileSet& set, const std::vector<std::string>& grid, int fr
             for (long row = 0; row < rows; ++row) {
                 for (long column = 0; column < columns; ++column) {
                     const int variant = variantAt((size_t)column, (size_t)row);
+                    const size_t at = (size_t)(row * columns + column);
                     if (set.layered && layer == 0)
-                        place(map, set.image(BLOB_EMPTY, variant, frame), column, row, rows, false);
+                        out.layers[0][at] = {BLOB_EMPTY, variant};
                     int id = BLOB_EMPTY;
                     if (topAt(column, row)) {
                         id = (topAt(column, row - 1) ? BLOB_N : 0) | (topAt(column + 1, row - 1) ? BLOB_NE : 0) |
@@ -981,15 +1062,17 @@ Image renderMap(const TileSet& set, const std::vector<std::string>& grid, int fr
                     } else if (set.layered) {
                         continue;
                     }
-                    place(map, set.image(id, variant, frame), column, row, rows, set.layered);
+                    out.layers[set.layered ? layer + 1 : 0][at] = {id, variant};
                 }
             }
         }
-        return map;
+        return out;
     }
 
     const size_t columns = grid[0].size() - 1, rows = grid.size() - 1;
-    Image map = newMap((long)columns, (long)rows);
+    out.columns = (int)columns;
+    out.rows = (int)rows;
+    out.layers.assign(1, std::vector<MapTile>(columns * rows));
     auto crossing = [&](int64_t column, int64_t row, uint32_t orientation) {
         return set.crossings > 1 ? (int)(positionHash(column, row, orientation) % (uint32_t)set.crossings) : 0;
     };
@@ -1005,15 +1088,54 @@ Image renderMap(const TileSet& set, const std::vector<std::string>& grid, int fr
             const int choices[4] = {crossing(c, r, 1), crossing(c + 1, r, 2), crossing(c, r + 1, 1), crossing(c, r, 2)};
             for (int e = 0; e < 4; ++e)
                 tile.edges[e] = tile.corners[EDGE_ENDS[e][0]] != tile.corners[EDGE_ENDS[e][1]] ? choices[e] : 0;
-            place(map, set.image(set.cornerId(tile), variantAt(column, row), frame), (long)column, (long)row, (long)rows,
-                  false);
+            out.layers[0][row * columns + column] = {set.cornerId(tile), variantAt(column, row)};
+        }
+    }
+    return out;
+}
+
+
+Image renderMap(const TileSet& set, const std::vector<std::string>& grid, int frame) {
+    const MapTiles tiles = mapTiles(set, grid);
+    const int w = set.tileWidth, h = set.tileHeight;
+    const long columns = tiles.columns, rows = tiles.rows;
+    // A map of columns x rows tiles: side by side, or diamonds on an isometric grid (columns
+    // down to the right, rows down to the left), drawn over each other at their transparent edges
+    Image map = set.isometric ? Image((int)(columns + rows) * w / 2, (int)(columns + rows) * h / 2, set.channels, set.depth)
+                              : Image(w * (int)columns, h * (int)rows, set.channels, set.depth);
+    auto place = [&](const MapTile& tile, long column, long row, bool over) {
+        const Image& image = set.image(tile.id, tile.variant, frame);
+        if (set.isometric)
+            blitOver(map, image, (int)((column - row + rows - 1) * w / 2), (int)((column + row) * h / 2));
+        else if (over)
+            blitOver(map, image, (int)column * w, (int)row * h);
+        else
+            map.blit(image, (int)column * w, (int)row * h);
+    };
+    if (!set.layered) {
+        for (long row = 0; row < rows; ++row)
+            for (long column = 0; column < columns; ++column)
+                place(tiles.layers[0][(size_t)(row * columns + column)], column, row, false);
+        return map;
+    }
+    // Layered sets: the plain lowest terrain under the first terrain, cell by cell, then each
+    // terrain above over the map
+    for (size_t layer = 1; layer < tiles.layers.size(); ++layer) {
+        for (long row = 0; row < rows; ++row) {
+            for (long column = 0; column < columns; ++column) {
+                const size_t at = (size_t)(row * columns + column);
+                if (layer == 1)
+                    place(tiles.layers[0][at], column, row, false);
+                if (tiles.layers[layer][at].id != NO_TILE)
+                    place(tiles.layers[layer][at], column, row, true);
+            }
         }
     }
     return map;
 }
 
 
-Image renderPreview(const TileSet& set, int frame) {
+std::vector<std::string> previewGrid(const TileSet& set) {
     static const std::vector<std::string> island = {
         ".............",
         "..XXXXX......",
@@ -1039,17 +1161,17 @@ Image renderPreview(const TileSet& set, int frame) {
     };
     if (set.kind == TileKind::Path) {
         if (set.terrains == 2)
-            return renderMap(set, roads, frame);
+            return roads;
         // Roads of each terrain crossing the ones below
         std::vector<std::string> grid = roads;
         for (size_t r = 0; r < grid.size(); ++r)
             for (size_t c = 0; c < grid[r].size(); ++c)
                 if (grid[r][c] == 'X')
                     grid[r][c] = (char)('1' + (c / 2 + r) % (set.terrains - 1));
-        return renderMap(set, grid, frame);
+        return grid;
     }
     if (set.terrains == 2)
-        return renderMap(set, island, frame);
+        return island;
     // Every terrain, in patches that meet each other
     static const std::vector<std::string> patches = {
         "0000000000000",
@@ -1066,7 +1188,12 @@ Image renderPreview(const TileSet& set, int frame) {
     for (std::string& row : grid)
         for (char& c : row)
             c = (char)('0' + std::min(c - '0', set.terrains - 1));
-    return renderMap(set, grid, frame);
+    return grid;
+}
+
+
+Image renderPreview(const TileSet& set, int frame) {
+    return renderMap(set, previewGrid(set), frame);
 }
 
 } // namespace ct

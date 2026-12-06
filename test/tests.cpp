@@ -1650,6 +1650,43 @@ void testShaders() {
 }
 
 
+void testTileableAndNormals() {
+    // A ramp that does not tile: after makeTileable, opposite edges are as close as neighbours
+    const int size = 32;
+    Image ramp = solidImage(size, size, {0});
+    for (int y = 0; y < size; ++y)
+        for (int x = 0; x < size; ++x)
+            ramp.at(x, y)[0] = (unsigned char)(4 * x + 2 * y);
+    const Image tiled = makeTileable(ramp, 8);
+    CHECK(tiled.width == size && tiled.height == size);
+    for (int i = 0; i < size; ++i) {
+        CHECK(std::abs(tiled.at(0, i)[0] - tiled.at(size - 1, i)[0]) <= 8);
+        CHECK(std::abs(tiled.at(i, 0)[0] - tiled.at(i, size - 1)[0]) <= 8);
+    }
+    // The middle stays as it was, and a band of 0 changes nothing
+    CHECK(tiled.at(size / 2 - 4, size / 2 - 4)[0] == ramp.at(size / 2 - 4, size / 2 - 4)[0]);
+    CHECK(makeTileable(ramp, 0).pixels == ramp.pixels);
+
+    // Normal maps: plain ground faces the viewer; the top terrain stands above the bottom, so
+    // where it lies above the seam the ground faces up (+green, Y up)
+    TileSetOptions options;
+    options.params = makeParams(size, size);
+    options.normalStrength = 2.0;
+    const TileSet set = generateTileSet(solidImage(size, size, {128}), solidImage(size, size, {128}), options);
+    const Image plain = set.layerImage(0, 0, NORMAL_LAYER);
+    CHECK(plain.channels == 4 && plain.at(5, 5)[2] == 255 && plain.at(5, 5)[0] == 128 && plain.at(5, 5)[1] == 128);
+    // Tile 12 (the bottom corners top terrain): the seam runs across the middle, rising downwards
+    int sum = 0;
+    const Image ramped = set.layerImage(12, 0, NORMAL_LAYER);
+    for (int x = 0; x < size; ++x)
+        for (int y = 0; y < size; ++y)
+            sum += ramped.at(x, y)[1] - 128;
+    CHECK_MSG(sum > 0, std::to_string(sum));
+    // A sheet of normals is as big as the colour sheet
+    CHECK(composeSheet(set, Layout::Dual, NORMAL_LAYER).width == composeSheet(set, Layout::Dual).width);
+}
+
+
 void testIsometric() {
     // A single tile: a 2:1 diamond, opaque inside and clear outside
     Image grey = solidImage(16, 16, {200});
@@ -2098,6 +2135,7 @@ int main() {
         {"palettes", testPalettes},
         {"shaders", testShaders},
         {"isometric", testIsometric},
+        {"tileable and normals", testTileableAndNormals},
         {"image round trip", testImageRoundTrip},
         {"png formats", testPngFormats},
         {"convert image", testConvertImage},

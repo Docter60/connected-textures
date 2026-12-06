@@ -98,6 +98,14 @@ Image isometricImage(const Image& square, int columns, int rows, int isoWidth);
 
 
 /**
+ * Makes an image tile: across, it is cross-faded with itself moved by half its width, in a band
+ * of `band` pixels at its left and right edges (where its own copy meets it); then the same
+ * downwards. The middle keeps the image as it was. band is at most half the smaller side.
+ */
+Image makeTileable(const Image& image, int band);
+
+
+/**
  * Width, height, channel count and bit depth of an image file, without decoding its pixels
  */
 struct ImageInfo {

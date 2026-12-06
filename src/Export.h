@@ -28,6 +28,8 @@ struct ExportInfo {
     int imageHeight = 0;
     double frameRate = 8.0;                ///< animation frames per second
     int padding = 0;                       ///< pixels around every tile in the sheet (see composeSheet)
+    /** Path of a normal map sheet (NORMAL_LAYER), as written into the file; Godot lights with it */
+    std::string normalImage;
 
     /** The name of terrain t */
     std::string terrainName(int t) const;
@@ -116,10 +118,14 @@ std::vector<ExportFile> unityRuleTiles(const TileSet& set, Layout layout, const 
  * gamemaker layout, which has no plain tile for them). Variants are picked at random; LDtk has no
  * animated tiles, so only the first frame is used.
  *
+ * With a level (see Level.h), the project's level is that one, painted, with the tiles LDtk's
+ * rules put there; otherwise it is 16 x 16 empty cells.
+ *
  * @throws std::invalid_argument for isometric and RPG Maker sets, tiles that are not square, and
  *         blob and path sets of more than two terrains
  */
-std::string ldtkProject(const TileSet& set, Layout layout, const ExportInfo& info);
+std::string ldtkProject(const TileSet& set, Layout layout, const ExportInfo& info,
+                        const std::vector<std::string>* level = nullptr);
 
 
 } // namespace ct

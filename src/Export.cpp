@@ -4,6 +4,8 @@
  * Export implementation file
  */
 #include "Export.h"
+#include "ExportDetail.h"
+#include "Level.h"
 
 #include <algorithm>
 #include <array>
@@ -18,7 +20,7 @@
 
 namespace ct {
 
-namespace {
+namespace detail {
 
 std::string xmlEscape(const std::string& text) {
     std::string out;
@@ -84,11 +86,6 @@ int plainTile(const TileSet& set, int t) {
     return set.layered ? (t - 1) * BLOB_LAYER_STRIDE + full : full;
 }
 
-
-struct SheetGrid {
-    int columns, rows;
-    int blockColumns; ///< tiles between a tile and its next frame
-};
 
 SheetGrid sheetGrid(const TileSet& set, Layout layout) {
     SheetGrid grid;
@@ -157,7 +154,9 @@ std::string jsonString(const std::string& text) {
     return out + "\"";
 }
 
-} // namespace
+} // namespace detail
+
+using namespace detail;
 
 
 std::string ExportInfo::terrainName(int t) const {
@@ -261,10 +260,18 @@ std::string godotTileset(const TileSet& set, Layout layout, const ExportInfo& in
     auto godotTerrain = [&](int t) { return n - 1 - t; };
 
     std::ostringstream out;
-    out << "[gd_resource type=\"TileSet\" load_steps=3 format=3]\n\n"
-        << "[ext_resource type=\"Texture2D\" path=" << quoted(info.image) << " id=\"1_sheet\"]\n\n"
-        << "[sub_resource type=\"TileSetAtlasSource\" id=\"TileSetAtlasSource_sheet\"]\n"
-        << "texture = ExtResource(\"1_sheet\")\n"
+    const bool normals = !info.normalImage.empty();
+    out << "[gd_resource type=\"TileSet\" load_steps=" << (normals ? 5 : 3) << " format=3]\n\n"
+        << "[ext_resource type=\"Texture2D\" path=" << quoted(info.image) << " id=\"1_sheet\"]\n\n";
+    if (normals) {
+        // The sheet and its normal map together, so 2D lights light the tiles
+        out << "[ext_resource type=\"Texture2D\" path=" << quoted(info.normalImage) << " id=\"2_normal\"]\n\n"
+            << "[sub_resource type=\"CanvasTexture\" id=\"CanvasTexture_sheet\"]\n"
+            << "diffuse_texture = ExtResource(\"1_sheet\")\n"
+            << "normal_texture = ExtResource(\"2_normal\")\n\n";
+    }
+    out << "[sub_resource type=\"TileSetAtlasSource\" id=\"TileSetAtlasSource_sheet\"]\n"
+        << "texture = " << (normals ? "SubResource(\"CanvasTexture_sheet\")" : "ExtResource(\"1_sheet\")") << "\n"
         << "texture_region_size = Vector2i(" << set.tileWidth << ", " << set.tileHeight << ")\n";
     if (info.padding > 0) {
         out << "margins = Vector2i(" << info.padding << ", " << info.padding << ")\n"
@@ -483,10 +490,10 @@ std::string sheetJson(const TileSet& set, Layout layout, const ExportInfo& info)
 }
 
 
-namespace {
+namespace detail {
 
 /** FNV-1a: stable ids for Unity and LDtk from names */
-uint64_t stableHash(const std::string& text, uint64_t basis = 14695981039346656037ull) {
+uint64_t stableHash(const std::string& text, uint64_t basis) {
     uint64_t h = basis;
     for (unsigned char c : text) {
         h ^= c;
@@ -527,12 +534,6 @@ std::string fileSafe(const std::string& text) {
     return out.empty() ? "terrain" : out;
 }
 
-/** A neighbour that a rule checks: offset (y down) and whether it must hold the same terrain */
-struct RuleNeighbour {
-    int dx, dy;
-    bool same;
-};
-
 /**
  * The neighbours a blob or path tile's mask asks for: sides always; diagonals only where both
  * sides beside them are the same terrain (otherwise they do not matter)
@@ -548,11 +549,6 @@ std::vector<RuleNeighbour> blobNeighbours(int mask, bool path) {
     }
     return out;
 }
-
-/** Tiles of a set grouped by id: the first-frame cell of each variant, and each frame of the first variant */
-struct TileCells {
-    std::vector<const SheetCell*> variants, frames;
-};
 
 std::map<int, TileCells> tileCells(const std::vector<SheetCell>& cells) {
     std::map<int, TileCells> out;
@@ -582,7 +578,7 @@ void checkRuleExport(const TileSet& set, Layout layout, const char* what) {
                                     what);
 }
 
-} // namespace
+} // namespace detail
 
 
 std::vector<ExportFile> unityRuleTiles(const TileSet& set, Layout layout, const ExportInfo& info) {
@@ -775,7 +771,7 @@ std::vector<ExportFile> unityRuleTiles(const TileSet& set, Layout layout, const 
 }
 
 
-std::string ldtkProject(const TileSet& set, Layout layout, const ExportInfo& info) {
+std::string ldtkProject(const TileSet& set, Layout layout, const ExportInfo& info, const std::vector<std::string>* level) {
     checkRuleExport(set, layout, "LDtk");
     const bool corner = set.kind == TileKind::Corner;
     if (!corner && set.terrains > 2)
@@ -809,8 +805,10 @@ std::string ldtkProject(const TileSet& set, Layout layout, const ExportInfo& inf
         return out;
     };
     // pattern: size x size values, row by row (y down); see LDtk's auto-layer rules
+    std::map<int, int> ruleUids; // tile id -> uid of its rule
     auto rule = [&](int id, int patternSize, const std::vector<int>& pattern, int outOfBounds, int offset) {
         const int uid = nextUid++;
+        ruleUids[id] = uid;
         std::ostringstream out;
         out << "{\"uid\":" << uid << ",\"active\":true,\"size\":" << patternSize << ",\"tileRectsIds\":" << tileRects(id)
             << ",\"alpha\":1,\"chance\":1,\"breakOnMatch\":true,\"pattern\":[";
@@ -875,6 +873,68 @@ std::string ldtkProject(const TileSet& set, Layout layout, const ExportInfo& inf
                                                                          : std::string("#808080"))
                << ",\"tile\":null,\"groupUid\":0}";
 
+    // The level: 16 x 16 empty cells, or the given one with the tiles LDtk's rules put there
+    // (LDtk keeps the tiles in the file and redraws them when the level is edited)
+    int levelColumns = 16, levelRows = 16;
+    std::string layerInstances;
+    if (level) {
+        levelColumns = (int)(*level)[0].size();
+        levelRows = (int)level->size();
+        auto valueAt = [&](int x, int y, int outside) {
+            return x >= 0 && y >= 0 && x < levelColumns && y < levelRows ? levelTerrain((*level)[(size_t)y][(size_t)x]) + 1
+                                                                       : outside;
+        };
+        std::ostringstream csv, autoTiles;
+        bool firstTile = true;
+        for (int y = 0; y < levelRows; ++y) {
+            for (int x = 0; x < levelColumns; ++x) {
+                const int value = valueAt(x, y, 0);
+                if (value > n)
+                    throw std::invalid_argument("The level has terrain " + std::to_string(value - 1) + ", which this set lacks");
+                csv << (x || y ? "," : "") << value;
+                int id = NO_TILE;
+                if (corner) {
+                    // Outside the level counts as more of the cell's own terrain
+                    CornerTile tile;
+                    tile.corners[0] = value - 1;
+                    tile.corners[1] = valueAt(x + 1, y, value) - 1;
+                    tile.corners[2] = valueAt(x, y + 1, value) - 1;
+                    tile.corners[3] = valueAt(x + 1, y + 1, value) - 1;
+                    id = set.cornerId(tile);
+                } else if (value == 1) {
+                    id = tiles.count(BLOB_EMPTY) ? BLOB_EMPTY : NO_TILE;
+                } else {
+                    // Outside the level counts as the top terrain
+                    static const int offsets[8][2] = {{0, -1}, {1, -1}, {1, 0}, {1, 1}, {0, 1}, {-1, 1}, {-1, 0}, {-1, -1}};
+                    int mask = 0;
+                    for (int i = 0; i < 8; ++i)
+                        mask |= (valueAt(x + offsets[i][0], y + offsets[i][1], 2) == 2 ? 1 : 0) << i;
+                    id = set.kind == TileKind::Path ? mask & (BLOB_N | BLOB_E | BLOB_S | BLOB_W) : reduceBlobMask(mask);
+                }
+                if (id == NO_TILE || !ruleUids.count(id))
+                    continue;
+                const TileCells& tile = tiles.at(id);
+                const SheetCell& cell = *tile.variants[positionHash(x, y) % tile.variants.size()];
+                const int offset = corner ? size / 2 : 0;
+                autoTiles << (firstTile ? "" : ",") << "{\"px\":[" << x * size + offset << "," << y * size + offset
+                          << "],\"src\":[" << info.padding + cell.column * (size + 2 * info.padding) << ","
+                          << info.padding + cell.row * (size + 2 * info.padding) << "],\"f\":0,\"t\":"
+                          << tileIndex(cell, grid) << ",\"d\":[" << ruleUids[id] << "," << y * levelColumns + x
+                          << "],\"a\":1}";
+                firstTile = false;
+            }
+        }
+        std::ostringstream instance;
+        instance << "{\"__identifier\":" << jsonString(identifier(info.name)) << ",\"__type\":\"IntGrid\",\"__cWid\":"
+                 << levelColumns << ",\"__cHei\":" << levelRows << ",\"__gridSize\":" << size
+                 << ",\"__opacity\":1,\"__pxTotalOffsetX\":0,\"__pxTotalOffsetY\":0,\"__tilesetDefUid\":" << tilesetUid
+                 << ",\"__tilesetRelPath\":" << jsonString(info.image) << ",\"iid\":" << jsonString(uuid(key + "/layer"))
+                 << ",\"levelId\":" << levelUid << ",\"layerDefUid\":" << layerUid
+                 << ",\"pxOffsetX\":0,\"pxOffsetY\":0,\"visible\":true,\"optionalRules\":[],\"intGridCsv\":["
+                 << csv.str() << "],\"autoLayerTiles\":[" << autoTiles.str() << "],\"seed\":" << (stableHash(key) % 9000000)
+                 << ",\"overrideTilesetUid\":null,\"gridTiles\":[],\"entityInstances\":[]}";
+        layerInstances = instance.str();
+    }
     const int levelCells = 16;
     std::ostringstream out;
     out << "{\n"
@@ -923,9 +983,9 @@ std::string ldtkProject(const TileSet& set, Layout layout, const ExportInfo& inf
         << "    \"enums\": [],\n    \"externalEnums\": [],\n    \"levelFields\": []\n"
         << "  },\n"
         << "  \"levels\": [{\"identifier\":\"Level_0\",\"iid\":" << jsonString(uuid(key + "/level")) << ",\"uid\":"
-        << levelUid << ",\"worldX\":0,\"worldY\":0,\"worldDepth\":0,\"pxWid\":" << size * levelCells
-        << ",\"pxHei\":" << size * levelCells << ",\"bgColor\":null,\"useAutoIdentifier\":true,\"fieldInstances\":[],"
-        << "\"layerInstances\":[],\"externalRelPath\":null,\"__neighbours\":[]}],\n"
+        << levelUid << ",\"worldX\":0,\"worldY\":0,\"worldDepth\":0,\"pxWid\":" << size * levelColumns
+        << ",\"pxHei\":" << size * levelRows << ",\"bgColor\":null,\"useAutoIdentifier\":true,\"fieldInstances\":[],"
+        << "\"layerInstances\":[" << layerInstances << "],\"externalRelPath\":null,\"__neighbours\":[]}],\n"
         << "  \"worlds\": [],\n"
         << "  \"dummyWorldIid\": " << jsonString(uuid(key + "/world")) << "\n"
         << "}\n";

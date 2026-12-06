@@ -81,6 +81,9 @@ constexpr int NO_TILE = -1;
 /** Layer number of the weight mask in composeSheet and TileSet::layerImage */
 constexpr int MASK_LAYER = -1;
 
+/** Layer number of the generated normal map (see TileSet::normalImage) */
+constexpr int NORMAL_LAYER = -2;
+
 
 /** Offset between the ids of the layers of a layered blob tile set */
 constexpr int BLOB_LAYER_STRIDE = 512;
@@ -162,6 +165,8 @@ struct TileSetOptions {
      */
     bool isometric = false;
     int isoWidth = 0;
+    /** Strength of the normal maps that NORMAL_LAYER makes (see TileSet::normalImage) */
+    double normalStrength = 1.0;
 };
 
 
@@ -213,8 +218,20 @@ public:
     /** The tile's colour image */
     const Image& image(int id, int variant = 0, int frame = 0) const { return layers_[0][index(id, variant, frame)]; }
 
-    /** A layer image: 0 = colour, 1.. = extra maps, MASK_LAYER = the blend weights */
+    double normalStrength = 1.0; ///< of normalImage
+
+    /**
+     * A layer image: 0 = colour, 1.. = extra maps, MASK_LAYER = the blend weights,
+     * NORMAL_LAYER = the normal map
+     */
     Image layerImage(int id, int variant, int layer, int frame = 0) const;
+
+    /**
+     * A normal map for 2D lighting (RGBA, Y up as Godot wants it): higher terrains stand above
+     * lower ones, rising across the blend, and brighter texture pixels stand a little above
+     * darker ones. The alpha is the colour image's.
+     */
+    Image normalImage(int id, int variant, int frame = 0) const;
 
     /** Number of layers: colour plus extra maps */
     int layerCount() const { return (int)layers_.size(); }
@@ -414,6 +431,30 @@ void sheetSize(const TileSet& set, Layout layout, int& columns, int& rows);
 Image composeSheet(const TileSet& set, Layout layout, int layer = 0, int padding = 0);
 
 
+/** A tile placed in a map: its id and variant */
+struct MapTile {
+    int id = NO_TILE;
+    int variant = 0;
+};
+
+/**
+ * The tiles a map is drawn with (see renderMap), columns x rows of them, row by row, in layers:
+ * one, or for layered blob and path sets the plain lowest terrain and then a layer per terrain
+ * above it, NO_TILE where that terrain is absent
+ */
+struct MapTiles {
+    int columns = 0, rows = 0;
+    std::vector<std::vector<MapTile>> layers;
+};
+
+/**
+ * The tiles renderMap draws a map with
+ *
+ * @throws std::invalid_argument if the rows are not all the same length or the grid is too small
+ */
+MapTiles mapTiles(const TileSet& set, const std::vector<std::string>& grid);
+
+
 /**
  * Renders a map. Each row is a string with a character per map point or cell: '.' or ' ' for
  * the lowest terrain, a digit for that terrain, and any other character (such as 'X') for
@@ -430,6 +471,9 @@ Image composeSheet(const TileSet& set, Layout layout, int layer = 0, int padding
  */
 Image renderMap(const TileSet& set, const std::vector<std::string>& grid, int frame = 0);
 
+
+/** The map renderPreview draws, as rows for renderMap */
+std::vector<std::string> previewGrid(const TileSet& set);
 
 /**
  * Renders a small sample map (an island with a lake and diagonal connections) that uses every tile

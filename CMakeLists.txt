@@ -44,6 +44,8 @@ set(CT_HEADERS
     src/Cli.h
     src/Decorate.h
     src/Export.h
+    src/Level.h
+    src/Package.h
     src/Image.h
     src/Palette.h
     src/Parallel.h
@@ -57,6 +59,9 @@ add_library(ct_core STATIC
     src/Blend.cpp
     src/Cli.cpp
     src/Export.cpp
+    src/ExportDetail.h
+    src/Level.cpp
+    src/Package.cpp
     src/Scripts.cpp
     src/Decorate.cpp
     src/Image.cpp
@@ -218,7 +223,24 @@ if(BUILD_TESTING)
                  COMMAND Python3::Interpreter -I ${CMAKE_CURRENT_SOURCE_DIR}/test/engine_rules.py $<TARGET_FILE:ct>
                          ${CMAKE_CURRENT_SOURCE_DIR}/test/white128.png ${CMAKE_CURRENT_SOURCE_DIR}/test/black128.png
                          ${CT_TEST_OUT}/rules)
+        # Levels for Tiled, Godot, LDtk and GameMaker, and the packages, drawn as the preview draws them
+        add_test(NAME levels
+                 COMMAND Python3::Interpreter -I ${CMAKE_CURRENT_SOURCE_DIR}/test/levels.py $<TARGET_FILE:ct>
+                         ${CMAKE_CURRENT_SOURCE_DIR}/test/white128.png ${CMAKE_CURRENT_SOURCE_DIR}/test/black128.png
+                         ${CT_TEST_OUT}/levels)
     endif()
+    file(WRITE ${CT_TEST_OUT}/level.txt "0000\n0110\n0000\n")
+    add_test(NAME cli_rejects_tiled_map_without_tile_set
+             COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/lvl.png --level ${CT_TEST_OUT}/level.txt
+                        --level-out ${CT_TEST_OUT}/lvl.tmx)
+    add_test(NAME cli_rejects_level_with_missing_terrain
+             COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/lvl.png --level ${CMAKE_CURRENT_SOURCE_DIR}/test/level3.txt
+                        --level-out ${CT_TEST_OUT}/lvl.txt)
+    add_test(NAME cli_rejects_gamemaker_package_for_isometric
+             COMMAND ct ${CT_TEST_IMAGES} -o ${CT_TEST_OUT}/lvl.png --isometric
+                        --gamemaker-package ${CT_TEST_OUT}/lvl.yymps)
+    set_tests_properties(cli_rejects_tiled_map_without_tile_set cli_rejects_level_with_missing_terrain
+                         cli_rejects_gamemaker_package_for_isometric PROPERTIES WILL_FAIL TRUE)
     add_test(NAME cli_rejects_unity_for_three_corner_terrains
              COMMAND ct --terrain ${CMAKE_CURRENT_SOURCE_DIR}/test/white128.png
                         --terrain ${CMAKE_CURRENT_SOURCE_DIR}/test/black128.png
