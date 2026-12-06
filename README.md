@@ -31,9 +31,14 @@ It can also:
   runtime shaders (Godot, GameMaker and GLSL);
 * blend by height, so that stones poke through grass, and make hard-edged, dithered or
   palette-limited pixel art;
-* make isometric (diamond) tiles;
-* run in a web page, regenerate as you edit the inputs, or work through a batch into an atlas;
-* be used as a library from C, C++ or Python, or from Aseprite.
+* make isometric (diamond) tiles and hexagonal tiles;
+* draw a level of your own with the tiles and save it for Godot, GameMaker (1 and 2), Tiled or
+  LDtk, or as a ready-made Godot project or GameMaker package;
+* write a normal map sheet for 2D lighting, and make textures that do not tile seamlessly do so;
+* check a sheet after you paint over it, so that tiles still join;
+* run in a web page where you paint a map with the tiles as they change, regenerate as you edit
+  the inputs, or work through a batch into an atlas;
+* be used as a library from C, C++ or Python, from Aseprite, or from a Godot editor plugin.
 
 ## How it works
 
@@ -126,7 +131,8 @@ The seed used is printed, so a result you like can be reproduced with `--seed`. 
 results, use `--count 5`.
 
 Inputs can be any format stb_image reads (PNG, JPEG, BMP, TGA and more), with 8 or 16 bits per
-sample. The textures must be the same size, and should already tile seamlessly on their own. If
+sample. The textures must be the same size, and should already tile seamlessly on their own (or
+use `--tileable 0.15` to make them, by cross-fading their edges). If
 they differ in channels or depth, the smaller one is converted. The output is PNG with the same
 channels and depth as the inputs unless `--depth` says otherwise. Give `none` instead of a
 texture for a transparent terrain, to draw tiles over another layer.
@@ -140,7 +146,7 @@ texture for a transparent terrain, to draw tiles over another layer.
 | `-s`, `--settings <path>` | Settings file. Without it, `./settings.txt` is used if it exists. |
 | `--seed <n>` | Random seed. The same seed and settings give the same tiles. |
 | `--tile-seed <id>=<n>,...` | Seeds for single corner tiles. See [Rerolling single tiles](#rerolling-single-tiles). |
-| `--layout <name>` | Sheet arrangement: `dual` (default), `blob`, `paths`, `gamemaker`, `gamemaker16`, `rpgmaker`, `rpgmaker-xp` or `legacy`. See [Tile layouts](#tile-layouts). |
+| `--layout <name>` | Sheet arrangement: `dual` (default), `blob`, `paths`, `gamemaker`, `gamemaker16`, `rpgmaker`, `rpgmaker-xp`, `legacy` or `hex`. See [Tile layouts](#tile-layouts). |
 | `--variants <n>` | Generate `n` versions of every tile into the same sheet, side by side (`dual`, `blob` and `paths`). See [Variants](#variants). |
 | `--count <n>` | Generate `n` sheets with consecutive seeds, written as `<output>_1.png`, `<output>_2.png`, ... |
 | `--depth <8\|16>` | Bits per sample of the output. Default: the larger of the inputs'. |
@@ -154,6 +160,9 @@ texture for a transparent terrain, to draw tiles over another layer.
 | `--edge-texture <path>`, `--cliff-texture <path>` | Textures for the band and the cliff walls. See [Decorations](#decorations). |
 | `--tiled`, `--godot`, `--gamemaker`, `--gml`, `--gml1`, `--gdscript`, `--unity`, `--ldtk`, `--json` | Files for engines and editors. See [Using the tiles in engines and editors](#using-the-tiles-in-engines-and-editors). |
 | `--godot-shader`, `--gm-shader`, `--glsl` | [Runtime shaders](#runtime-shaders). |
+| `--level <map.txt>`, `--level-out <path>` | Draw a level of your own and save it for an engine. See [Levels](#levels). |
+| `--gamemaker-package <path.yymps>`, `--godot-project <folder>` | A GameMaker package or a Godot project with the tiles and the level, ready to run. See [GameMaker](#gamemaker) and [Godot 4](#godot-4). |
+| `--check <sheet.json>` | Check that the tiles of a sheet still join, for example after painting over them. See [Checking a sheet](#checking-a-sheet). |
 | `--watch` | Keep running, and generate again whenever an input file or the settings file changes. |
 | `--batch <manifest>`, `--atlas <path.png>` | Run many command lines, and pack the sheets into one atlas. See [Batches and atlases](#batches-and-atlases). |
 | `--write-settings <path>` | Save the effective settings (defaults, settings file and options) to a file. |
@@ -192,6 +201,8 @@ give a length in pixels instead (`seam = 32px`). For non-square tiles, fractions
 | `flow` | | Texture movement over the animation, per terrain (lowest first), as `dx,dy` in texture sizes, for example `0,1 0,0`. |
 | `framerate` | `8` | Animation frames per second, written into engine files. |
 | `padding` | `0` | Pixels around every tile in the sheet, repeating its edges, against texture bleeding. The engine files account for it. |
+| `tileable` | `0` | Makes textures that do not tile seamlessly do so, by cross-fading them in a band this wide at their edges (`0.15`, or `20px`). `0` leaves them as they are. |
+| `normal-map` | `0` | Also writes a normal map sheet, `<output>_normal.png`, this strong (`1` is gentle). See [Normal maps](#normal-maps). |
 | `edge-width`, `edge-offset`, `edge-softness`, `edge-color` | `0`, `0`, `0.5`, `#000000ff` | A band along the seams. See [Decorations](#decorations). |
 | `shade-width`, `shade` | `0`, `0.5` | A shade on the lower terrain beside the seams. |
 | `cliff`, `cliff-shade` | `0`, `0.5` | Cliff walls below raised terrain. |
@@ -339,6 +350,51 @@ tiles are pure top texture; for up to five terrains, one channel per terrain abo
 holding how much of it (or a higher one) covers each pixel. The [runtime shaders](#runtime-shaders)
 draw with it.
 
+### Normal maps
+
+`--normal-map 1` also writes `<output>_normal.png`, a normal map sheet that lines up with the
+tiles, for 2D lighting. It makes the higher terrain stand slightly above the lower one along the
+seams and adds a little relief from the textures' brightness; larger values make both stronger.
+The Godot tile set (`--godot`) then uses a CanvasTexture with the normal map, so `Light2D` nodes
+light the tiles. For textures with normal maps of their own, use `--map normal=...` instead (see
+above), which blends those.
+
+### Levels
+
+`--level` gives a level of your own, as a text file with a row of terrain digits per line (`0` or
+`.` for the lowest terrain, `1` the next, and so on):
+
+```
+.........
+..1111...
+.111111..
+..11.11..
+.........
+```
+
+With corner layouts each digit is a map point, and the tiles lie between them; with blob, path
+and hex layouts each digit is a cell. `--level-out` then saves the level drawn with the tiles,
+by extension, and may be repeated:
+
+| Extension | What it writes |
+|---|---|
+| `.tmx` | A Tiled map that uses the `--tiled` tile set. |
+| `.tscn` | A Godot scene with a TileMapLayer that uses the `--godot` tile set. |
+| `.gml` | A GameMaker function that places the level's tiles (`_gm1.gml`: a GameMaker 1 script). |
+| `.png` | A picture of the level. |
+| `.txt` | The level itself, tidied. |
+
+`--ldtk`, `--gamemaker-package` and `--godot-project` include the level too (with hex tiles,
+`--preview` draws it). [examples/island.txt](examples/island.txt) is a level to try.
+
+### Checking a sheet
+
+After you paint over tiles in an image editor, `ct --check tiles.json` (the description written
+with `--json`) checks that every pair of tiles that can lie side by side still joins without a
+visible step along their shared edge. It lists the pairs that do not and the tiles most to blame,
+and exits with 1 if there are any. Corner, blob and path sheets can be checked; isometric, hex and
+RPG Maker sheets cannot.
+
 ### Batches and atlases
 
 `--batch tiles.txt` runs every command line in a manifest, one per line without the `ct`, with `#`
@@ -364,6 +420,7 @@ listing where each went. `--watch` works with batches too.
 | `gamemaker16` | corner | | yes | | |
 | `rpgmaker`, `rpgmaker-xp` | blob | | | | |
 | `legacy` | corner | | | | |
+| `hex` | hexagon | yes | | yes (layered) | |
 
 ### `dual` (default): all 16 corner tiles
 
@@ -425,6 +482,23 @@ The layout produced by earlier versions: an island of top texture with its edges
 (left 3x3), its inner corners (right 2x2), and the bottom texture at row 3, column 4. It cannot
 draw two diagonal corners meeting, so prefer `dual` for new projects.
 
+### `hex`: hexagonal tiles
+
+Pointy-top hexagons, one per map cell, with every odd row moved half a tile to the right
+(Godot's stacked hexagon layout). A tile's terrain reaches its sides where the neighbour on that
+side has the same terrain or a higher one, and stops short where it is lower, so each terrain
+above the lowest needs 64 tiles, one for each combination of the six sides. The sheet holds the
+plain lowest terrain first, then the 64 tiles in rows of 8: the tile whose open sides add up to
+`m` is at column `m % 8` of the `m / 8`th row, counting 1 for the east side, 2 south-east, 4
+south-west, 8 west, 16 north-west and 32 north-east. With three or more terrains, each terrain's
+tiles lie over transparency, to be stacked in layers like blob tiles.
+
+The tiles are as wide as the textures (an even width) and about 1.15 times as high, rounded to a
+multiple of 4. The textures are laid on the hexagons' grid, which shears them slightly, so every
+tile matches its neighbours wherever it lies. Hex sets come with `--preview`, `--godot` (a
+TileSet whose terrain set matches sides), `--json` and `--level-out` (`.txt` and `.png`), and take
+the `blend`, `roughness`, `padding`, `tileable` and `variants` settings.
+
 ## Using the tiles in engines and editors
 
 The files below refer to the sheet by a path relative to themselves, so keep them in the same
@@ -446,6 +520,11 @@ for GameMaker 2024 and later. With more terrains, there is an auto tile per terr
 
 The auto tile paints the top texture. Put a tile layer or background of the plain bottom texture
 underneath it. If the 16-tile brush paints the wrong texture in your version, swap `-t` and `-b`.
+
+To skip the steps, `--gamemaker-package terrain.yymps` writes a local package for GameMaker 2.3 or
+later with the sprite, the tile set (with its auto tiles filled in), the `--gml` functions and an
+object that draws the level (`--level`, or the preview's map) when the game runs. Choose
+**Tools > Import Local Package**, import everything, and put the object in a room.
 
 For maps made in code, `--gml` writes GameMaker Studio 2.3+ functions that fill a tile map from a
 `ds_grid` of terrain numbers:
@@ -508,6 +587,26 @@ scripted layer, set half a tile up and left, draws the connected tiles between t
 whenever the world layer changes, in the editor and in the game. It keeps crossings and variants
 consistent, which Godot's terrains cannot.
 
+`--godot-project <folder>` writes a whole Godot 4.3+ project: the sheet, its tile set and a main
+scene with the level (`--level`, or the preview's map), ready to open and run. With `--godot`,
+`--level-out level.tscn` writes just the scene. Hex sets give a hexagon TileSet in the stacked
+layout, offset along the horizontal axis.
+
+#### Editor plugin
+
+[packaging/godot](packaging/godot/) holds an editor plugin: a dock that makes sheets and tile
+sets from textures in your project with the `ct` program, and makes them again whenever Godot
+imports a changed texture, so you can paint a texture and see the tiles update. Copy
+`addons/connected_textures` into your project (or build the zip with
+`cmake --build build --target godot_addon`) and turn it on in the project settings; see its
+[README](packaging/godot/README.md).
+
+#### Sample projects
+
+`cmake --build build --target examples` writes `build/examples/godot`, a Godot project with a
+level and the plugin set up, and `build/examples/gamemaker/terrain.yymps`; see
+[examples/README.md](examples/README.md).
+
 ### Unity
 
 ```
@@ -558,12 +657,14 @@ The `.tsx` file is a tile set with a Wang set, so the **Terrain Brush** paints t
 picks the right tiles automatically. Corner layouts (`dual`, `legacy`, `gamemaker16`) give a
 Corner set with the textures as terrains. Blob layouts give a Mixed set, and paths an Edge set,
 with each texture above the lowest as a terrain; paint it over a layer of the plain bottom tile.
+With `--level`, `--level-out level.tmx` writes a map of the level that uses the tile set.
 
 ### Your own engine
 
 `--json tiles.json` describes the sheet: tile size, layout, padding, and for every tile its
 position, id, variant and frame, plus its corner terrains and edge crossings (corner tiles) or
-its terrain and neighbour mask (blob and path tiles).
+its terrain and neighbour mask (blob and path tiles, and hex tiles, whose mask counts the six
+sides as described under [`hex`](#hex-hexagonal-tiles)).
 
 ### Runtime shaders
 
@@ -595,13 +696,27 @@ with any of the options above, and opens the sheet.
 
 ## Web version
 
-[web/](web/) is a page that does all of this in the browser, with nothing uploaded: add or drop
-textures, choose the layout and settings, and the sheet and preview update as you change them.
-The view zooms with the mouse wheel, the − and + buttons or keys, around the pointer; drag it to
-move, and **1:1** or **Fit** (or 0 and F, or a double-click) show the image at its actual size or
-whole. It saves the sheet, preview, mask and every engine file, and remembers your settings
-(not your textures) for the next visit. To build it, with
-[Emscripten](https://emscripten.org):
+[web/](web/) is a page that does most of this in the browser, with nothing uploaded: add or drop
+textures (or pick a sample set), choose the layout, a style and settings, and the tiles update as
+you change them.
+
+* **Map:** paint terrains onto a map drawn with the tiles, with brushes of several sizes;
+  right-drag paints the lowest terrain and Alt+click picks a terrain. **Random**, **Clear** and
+  **Sample** start a new map, and **Play** runs the animation.
+* **Tile sheet:** pointing at a tile shows what it is. Click a corner tile for a new version of
+  it, Shift+click to keep it when the seed changes, and Alt+click to reset it.
+* The view zooms with the mouse wheel, the − and + buttons or keys, around the pointer; drag it
+  (or hold Space) to move, and **1:1** or **Fit** (or 0 and F, or a double-click) show the image
+  at its actual size or whole.
+* **Undo** and **Redo** (Ctrl+Z, Ctrl+Shift+Z) cover settings and painting, and **Link** copies a
+  link that holds the settings, the map and, for sample sets, the textures.
+* It saves the sheet, mask, normal map, every engine file and the level for each engine, or
+  **Download everything** as one zip with a folder per engine. It remembers your settings and
+  map for the next visit, and once loaded it works offline and can be installed as an app.
+
+Tiles are made in a background worker, so the page stays responsive; it runs on a single thread,
+so large tiles take longer than with `ct`. Hexagonal tiles are only in `ct` for now. To build it,
+with [Emscripten](https://emscripten.org):
 
 ```
 emcmake cmake -S . -B build-web
@@ -609,8 +724,11 @@ cmake --build build-web
 python3 -m http.server -d build-web/web
 ```
 
-and open `http://localhost:8000`. The page needs to be served, not opened as a file. It runs on a
-single thread, so large tiles take longer than with `ct`.
+and open `http://localhost:8000`. The page needs to be served, not opened as a file.
+
+[.github/workflows/pages.yml](.github/workflows/pages.yml) builds the page and publishes it with
+GitHub Pages on every push to the main branch. To turn it on, choose **GitHub Actions** as the
+source under the repository's **Settings > Pages**.
 
 ## Using it as a library
 
@@ -685,12 +803,13 @@ installed.
 * The input textures must be the same size, and should already tile seamlessly on their own.
 * The output is always PNG.
 * Blob and path tiles must have an even width and height.
-* There are no hexagonal tiles: a hex map's cells meet three at a corner and six at the sides, so
-  they need a different set of tiles from the square corners and neighbours these are built on.
-* The GameMaker, Godot, Unity, LDtk, Tiled and RPG Maker files and the scripts and shaders follow
-  those programs' documented formats, and the Unity and LDtk rules are checked by simulation, but
-  not every version has been tried. Please report any version where they do not load or paint
-  correctly.
+* Hexagonal tiles are pointy-top in the stacked layout only, with no animation, crossings,
+  decorations or engine files other than Godot's; the textures are sheared slightly to fit the
+  hexagons' grid.
+* The GameMaker, Godot, Unity, LDtk, Tiled and RPG Maker files, the packages, projects and
+  plugin, and the scripts and shaders follow those programs' documented formats, and the Unity
+  and LDtk rules are checked by simulation, but not every version has been tried. Please report
+  any version where they do not load or paint correctly.
 
 ## Acknowledgments
 
