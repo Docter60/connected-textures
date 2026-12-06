@@ -262,7 +262,7 @@ CT_WEB const char* ct_web_export(Result* r, const char* kind, const char* image)
         else if (k == "gml")
             r->text = ct::gmlScript(r->set, r->layout, info.name, info);
         else if (k == "gml1")
-            r->text = ct::gml1Script(r->set, r->layout, info.name, info.padding);
+            r->text = ct::gml1Script(r->set, r->layout, info.name + "_gm1", info.padding);  // saved as <name>_gm1.gml
         else if (k == "gdscript")
             r->text = ct::godotScript(r->set, r->layout, info);
         else if (k == "godot-shader")

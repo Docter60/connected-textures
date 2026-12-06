@@ -5,100 +5,246 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Connected Textures</title>
 <style>
-  :root { color-scheme: light dark; --line: #8884; --accent: #3b82f6; }
+  :root {
+    color-scheme: light dark;
+    --bg: #f4f5f7; --panel: #ffffff; --text: #1f2328; --muted: #656d76; --line: #d9dee3; --hover: #eef1f4;
+    --field: #ffffff; --accent: #2563eb; --accent-soft: #2563eb1f; --view: #e6e9ed; --error: #c62828; --warning: #b26a00;
+    --check: #0000000d;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #15171a; --panel: #1c1f23; --text: #e6e8eb; --muted: #98a1ab; --line: #2e3339; --hover: #262a30;
+      --field: #23272c; --accent: #5b93ff; --accent-soft: #5b93ff26; --view: #0f1113; --error: #ff6b6b; --warning: #f2b33d;
+      --check: #ffffff10;
+    }
+  }
   * { box-sizing: border-box; }
-  body { margin: 0; font: 14px/1.4 system-ui, sans-serif; display: grid; grid-template-columns: 340px 1fr; min-height: 100vh; }
-  aside { padding: 16px; border-right: 1px solid var(--line); overflow-y: auto; max-height: 100vh; position: sticky; top: 0; }
-  main { padding: 16px; overflow: auto; }
-  h1 { font-size: 18px; margin: 0 0 4px; }
-  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; opacity: .7; margin: 20px 0 8px; }
-  p.note { margin: 0 0 12px; opacity: .75; }
-  label { display: block; margin: 8px 0 2px; }
-  input, select, textarea, button { font: inherit; }
-  input[type=number], input[type=text], select, textarea { width: 100%; padding: 4px 6px; }
-  textarea { height: 110px; font-family: ui-monospace, monospace; font-size: 12px; }
-  button { padding: 5px 10px; cursor: pointer; }
-  button.primary { background: var(--accent); color: white; border: 0; border-radius: 4px; padding: 7px 14px; }
-  .row { display: flex; gap: 6px; align-items: center; }
-  .row > * { flex: 1; }
-  .row > button, .row > .fixed { flex: none; }
-  ol#terrains { padding-left: 22px; margin: 0; }
-  ol#terrains li { margin-bottom: 8px; }
-  ol#terrains img, ol#terrains .clear { width: 32px; height: 32px; image-rendering: pixelated; border: 1px solid var(--line); flex: none;
-    background: repeating-conic-gradient(#8885 0 25%, transparent 0 50%) 0 0 / 8px 8px; }
-  #status { margin: 12px 0; min-height: 1.4em; white-space: pre-wrap; }
-  #status.error { color: #dc2626; }
-  #status.warning { color: #d97706; }
-  figure { margin: 0 0 24px; }
-  figcaption { margin-bottom: 6px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-  figcaption strong { margin-right: auto; }
-  canvas { image-rendering: pixelated; border: 1px solid var(--line); max-width: none;
-    background: repeating-conic-gradient(#8883 0 25%, transparent 0 50%) 0 0 / 16px 16px; }
-  .downloads { display: flex; flex-wrap: wrap; gap: 6px; }
-  .hidden { display: none; }
+  .scroll, textarea { scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+  html, body { height: 100%; }
+  body { margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--text); background: var(--bg);
+    display: grid; grid-template-columns: 360px 1fr; }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  [hidden] { display: none !important; }
+
+  /* Sidebar */
+  aside { background: var(--panel); border-right: 1px solid var(--line); display: flex; flex-direction: column; height: 100vh;
+    min-height: 0; }
+  .scroll { overflow-y: auto; padding: 18px 18px 8px; flex: 1; }
+  header h1 { font-size: 17px; margin: 0; letter-spacing: -.01em; }
+  header p { margin: 4px 0 0; color: var(--muted); font-size: 13px; }
+  section { margin-top: 22px; }
+  h2 { font-size: 11.5px; font-weight: 650; text-transform: uppercase; letter-spacing: .07em; color: var(--muted); margin: 0 0 10px;
+    display: flex; align-items: center; gap: 8px; }
+  h2 .link { margin-left: auto; text-transform: none; letter-spacing: 0; font-weight: 500; }
+  .hint { color: var(--muted); font-size: 12.5px; margin: 6px 0 0; }
+  label.field { display: block; font-size: 13px; color: var(--muted); margin: 10px 0 4px; }
+  input[type=number], input[type=text], select, textarea { width: 100%; padding: 6px 8px; background: var(--field);
+    border: 1px solid var(--line); border-radius: 6px; outline: none; }
+  input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-visible, .viewport:focus-visible {
+    border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); outline: none; }
+  textarea { height: 96px; resize: vertical; font: 12.5px/1.5 ui-monospace, "SF Mono", Menlo, monospace; }
+  input[type=range], input[type=checkbox] { accent-color: var(--accent); }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 10px; }
+  .check { display: flex; align-items: center; gap: 8px; margin-top: 10px; cursor: pointer; }
+
+  button { background: var(--field); border: 1px solid var(--line); border-radius: 6px; padding: 5px 10px; cursor: pointer;
+    white-space: nowrap; }
+  button:hover:not(:disabled) { background: var(--hover); }
+  button:disabled { opacity: .45; cursor: default; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; padding: 7px 16px; }
+  button.primary:hover:not(:disabled) { background: var(--accent); filter: brightness(1.08); }
+  button.icon { width: 30px; height: 30px; padding: 0; display: inline-grid; place-items: center; }
+  button.link { border: 0; background: none; color: var(--accent); padding: 0; font-size: 12.5px; }
+  button.link:hover:not(:disabled) { background: none; text-decoration: underline; }
+
+  /* Terrains */
+  ol#terrains { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }
+  ol#terrains li { display: grid; grid-template-columns: 40px 1fr auto; gap: 8px; align-items: center; padding: 6px;
+    border: 1px solid var(--line); border-radius: 8px; }
+  .thumb { width: 40px; height: 40px; border-radius: 4px; image-rendering: pixelated; object-fit: cover; border: 1px solid var(--line);
+    background: repeating-conic-gradient(var(--check) 0 25%, transparent 0 50%) 0 0 / 10px 10px; }
+  ol#terrains .meta { min-width: 0; }
+  ol#terrains .meta input { padding: 3px 6px; }
+  ol#terrains .meta small { display: block; color: var(--muted); font-size: 11.5px; margin: 2px 0 0 2px; }
+  ol#terrains .actions { display: flex; gap: 2px; }
+  ol#terrains .actions button { width: 26px; height: 26px; padding: 0; border-color: transparent; background: none; color: var(--muted); }
+  ol#terrains .actions button:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+  .buttons { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+
+  /* Look sliders */
+  .slider { display: grid; grid-template-columns: 96px 1fr 44px; align-items: center; gap: 8px; margin: 6px 0; }
+  .slider label { font-size: 13px; color: var(--muted); }
+  .slider output { font-variant-numeric: tabular-nums; font-size: 12.5px; text-align: right; }
+  .slider input[type=range] { width: 100%; }
+  .slider input[type=color] { width: 100%; height: 26px; padding: 0 2px; border: 1px solid var(--line); border-radius: 6px;
+    background: var(--field); }
+  .slider select, .slider input[type=number] { padding: 3px 6px; }
+  details summary { cursor: pointer; color: var(--muted); font-size: 13px; margin-top: 12px; }
+  details[open] summary { margin-bottom: 6px; }
+
+  /* Engine files */
+  .engine { display: grid; grid-template-columns: 80px 1fr; gap: 6px; align-items: baseline; padding: 6px 0;
+    border-top: 1px solid var(--line); }
+  .engine:first-of-type { border-top: 0; }
+  .engine strong { font-size: 13px; font-weight: 600; }
+  .engine div { display: flex; flex-wrap: wrap; gap: 5px; }
+  .engine button { font-size: 12.5px; padding: 3px 8px; }
+
+  .run { border-top: 1px solid var(--line); padding: 12px 18px; display: flex; align-items: center; gap: 12px; }
+  .run .check { margin: 0; color: var(--muted); font-size: 13px; }
+
+  /* Viewer */
+  main { display: flex; flex-direction: column; height: 100vh; min-width: 0; }
+  .toolbar { display: flex; align-items: center; gap: 12px; padding: 10px 14px; background: var(--panel);
+    border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  .tabs { display: inline-flex; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 2px; }
+  .tabs button { border: 0; background: none; border-radius: 6px; padding: 4px 14px; color: var(--muted); }
+  .tabs button[aria-selected=true] { background: var(--panel); color: var(--text); font-weight: 600; box-shadow: 0 1px 2px #0002; }
+  .zoom { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; }
+  #zoomLevel { min-width: 54px; text-align: center; font-variant-numeric: tabular-nums; font-size: 13px; }
+  .sep { width: 1px; height: 22px; background: var(--line); }
+  .viewport { flex: 1; position: relative; overflow: hidden; background: var(--view); cursor: grab; touch-action: none;
+    border: 0; min-height: 0; }
+  .viewport.panning { cursor: grabbing; }
+  .viewport canvas { position: absolute; left: 0; top: 0; image-rendering: pixelated; image-rendering: crisp-edges;
+    box-shadow: 0 0 0 1px var(--line), 0 6px 24px #0003;
+    background: repeating-conic-gradient(#8883 0 25%, #fff3 0 50%) 0 0 / 16px 16px; }
+  .empty { position: absolute; inset: 24px; display: grid; place-items: center; text-align: center; border: 2px dashed var(--line);
+    border-radius: 14px; color: var(--muted); cursor: default; }
+  .empty strong { display: block; color: var(--text); font-size: 16px; margin-bottom: 4px; }
+  .empty .buttons { justify-content: center; margin-top: 14px; }
+  .statusbar { display: flex; gap: 16px; padding: 6px 14px; font-size: 12.5px; background: var(--panel); border-top: 1px solid var(--line);
+    min-height: 32px; align-items: center; }
+  #status { flex: 1; white-space: pre-wrap; }
+  #status.error { color: var(--error); }
+  #status.warning { color: var(--warning); }
+  #status.busy::before { content: ""; display: inline-block; width: 10px; height: 10px; margin-right: 8px; vertical-align: -1px;
+    border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin .7s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  #info { color: var(--muted); font-variant-numeric: tabular-nums; }
+  .help { color: var(--muted); font-size: 12px; }
+
+  /* Dropping files anywhere */
+  #dropOverlay { position: fixed; inset: 0; z-index: 10; display: grid; place-items: center; background: var(--accent-soft);
+    border: 3px dashed var(--accent); font-size: 18px; font-weight: 600; color: var(--accent); pointer-events: none;
+    backdrop-filter: blur(2px); }
+
+  @media (max-width: 820px) {
+    body { grid-template-columns: 1fr; }
+    aside { height: auto; border-right: 0; border-bottom: 1px solid var(--line); }
+    main { height: 80vh; }
+    .help { display: none; }
+  }
 </style>
 </head>
 <body>
 <aside>
-  <h1>Connected Textures</h1>
-  <p class="note">Makes seamless connected tile sheets from your textures. Everything runs in this page; no image leaves your computer.</p>
+  <div class="scroll">
+    <header>
+      <h1>Connected Textures</h1>
+      <p>Seamless connected tile sheets from your textures. Everything runs in this page; no image leaves your computer.</p>
+    </header>
 
-  <h2>Terrains, lowest first</h2>
-  <ol id="terrains"></ol>
-  <div class="row">
-    <label class="fixed"><input type="file" id="addFiles" accept="image/*" multiple hidden><button type="button" id="addButton">Add textures…</button></label>
-    <button type="button" id="addClear" title="A terrain with nothing in it, for tiles drawn over another layer">Add transparent</button>
-  </div>
+    <section>
+      <h2>Terrains <span class="link" style="color:var(--muted)">lowest first</span></h2>
+      <ol id="terrains"></ol>
+      <div class="buttons">
+        <input type="file" id="addFiles" accept="image/*" multiple hidden>
+        <button type="button" id="addButton">＋ Add textures…</button>
+        <button type="button" id="addClear" title="A terrain with nothing in it, for tiles drawn over another layer">Add transparent</button>
+      </div>
+      <p class="hint">Textures must be the same size. Higher terrains are drawn over lower ones.</p>
+    </section>
 
-  <h2>Tile set</h2>
-  <label for="layout">Layout</label>
-  <select id="layout">
-    <option value="dual">dual grid (corners, 16 tiles a terrain pair)</option>
-    <option value="blob">blob (47 tiles)</option>
-    <option value="paths">paths and rivers</option>
-    <option value="gamemaker">GameMaker 2 auto tile (47)</option>
-    <option value="gamemaker16">GameMaker 2 auto tile (16)</option>
-    <option value="rpgmaker">RPG Maker MV/MZ autotile</option>
-    <option value="rpgmaker-xp">RPG Maker XP autotile</option>
-    <option value="legacy">legacy</option>
-  </select>
-  <div class="row">
-    <div><label for="variants">Variants</label><input type="number" id="variants" min="1" max="16" value="1"></div>
-    <div><label for="seed">Seed</label><input type="number" id="seed" min="0" step="1" value="1"></div>
-    <button type="button" id="reseed" title="A new random seed" style="align-self:flex-end">🎲</button>
-  </div>
-  <label><input type="checkbox" id="isometric"> Isometric (diamond) tiles</label>
-  <label for="settings">Settings (as in a settings file)</label>
-  <textarea id="settings" spellcheck="false" placeholder="blend = 0.15
-curve = wave
-roughness = 0.3
-edge-width = 0.05
-edge-color = #3a2a1a
+    <section>
+      <h2>Tile set</h2>
+      <label class="field" for="layout">Layout</label>
+      <select id="layout">
+        <option value="dual">Dual grid: corners, 16 tiles a terrain pair</option>
+        <option value="blob">Blob: 47 tiles</option>
+        <option value="paths">Paths and rivers</option>
+        <option value="gamemaker">GameMaker 2 auto tile (47)</option>
+        <option value="gamemaker16">GameMaker 2 auto tile (16)</option>
+        <option value="rpgmaker">RPG Maker MV/MZ autotile</option>
+        <option value="rpgmaker-xp">RPG Maker XP autotile</option>
+        <option value="legacy">Legacy 5×3 sheet</option>
+      </select>
+      <div class="grid2">
+        <div>
+          <label class="field" for="variants">Variants</label>
+          <input type="number" id="variants" min="1" max="16" value="1" title="Versions of every tile, to hide repetition">
+        </div>
+        <div>
+          <label class="field" for="seed">Seed</label>
+          <div style="display:flex; gap:4px">
+            <input type="number" id="seed" min="0" step="1" value="1">
+            <button type="button" id="reseed" class="icon" title="A new random seed" aria-label="New random seed">🎲</button>
+          </div>
+        </div>
+      </div>
+      <label class="check"><input type="checkbox" id="isometric"> Isometric (diamond) tiles</label>
+    </section>
+
+    <section>
+      <h2>Look <button type="button" class="link" id="resetLook">Reset</button></h2>
+      <div id="look"></div>
+      <details id="moreSettings">
+        <summary>More settings</summary>
+        <textarea id="settings" spellcheck="false" aria-label="More settings" placeholder="# one per line, as in a settings file
+shade-width = 0.1
 patches = 2
-frames = 4"></textarea>
-  <label><input type="checkbox" id="auto" checked> Update as I change things</label>
-  <p><button type="button" class="primary" id="generate">Generate</button></p>
-  <div id="status"></div>
+tide = 0.05
+crossings = 3"></textarea>
+        <p class="hint">Any setting from the README, as <code>key = value</code>. These win over the controls above.</p>
+      </details>
+    </section>
 
-  <h2>Engine files</h2>
-  <label for="name">File name</label>
-  <input type="text" id="name" value="terrain">
-  <div class="downloads" id="exports"></div>
+    <section>
+      <h2>Engine files</h2>
+      <label class="field" for="name">File name</label>
+      <input type="text" id="name" value="terrain">
+      <div id="exports" style="margin-top:10px"></div>
+      <p class="hint">Save the sheet (or mask) with the same name, beside these files.</p>
+    </section>
+  </div>
+  <div class="run">
+    <button type="button" class="primary" id="generate">Generate</button>
+    <label class="check"><input type="checkbox" id="auto" checked> Update as I change things</label>
+  </div>
 </aside>
+
 <main>
-  <figure>
-    <figcaption><strong>Tile sheet</strong>
-      <label class="fixed">Zoom <select id="zoom"><option>1</option><option selected>2</option><option>3</option><option>4</option></select></label>
-      <button type="button" id="saveSheet" disabled>Save PNG</button>
-      <button type="button" id="saveMask" disabled title="Blend weights per terrain, for the runtime shaders">Save mask</button>
-    </figcaption>
-    <canvas id="sheet" width="0" height="0"></canvas>
-  </figure>
-  <figure>
-    <figcaption><strong>Preview</strong><button type="button" id="savePreview" disabled>Save PNG</button></figcaption>
+  <div class="toolbar">
+    <div class="tabs" role="tablist">
+      <button type="button" role="tab" id="tabPreview" aria-selected="true">Preview</button>
+      <button type="button" role="tab" id="tabSheet" aria-selected="false">Tile sheet</button>
+    </div>
+    <span class="help">Scroll to zoom · drag to move · double-click for 1:1</span>
+    <div class="zoom">
+      <button type="button" class="icon" id="zoomOut" title="Zoom out (−)" aria-label="Zoom out">−</button>
+      <span id="zoomLevel">100%</span>
+      <button type="button" class="icon" id="zoomIn" title="Zoom in (+)" aria-label="Zoom in">+</button>
+      <button type="button" id="zoomActual" title="Actual size: one image pixel per screen pixel (0)">1:1</button>
+      <button type="button" id="zoomFit" title="Fit the whole image in the view (F)">Fit</button>
+      <span class="sep"></span>
+      <button type="button" id="saveImage" disabled>Save PNG</button>
+      <button type="button" id="saveMask" disabled hidden title="Blend weights per terrain, for the runtime shaders">Save mask</button>
+    </div>
+  </div>
+  <div class="viewport" id="viewport" tabindex="0" aria-label="Image view">
     <canvas id="preview" width="0" height="0"></canvas>
-  </figure>
+    <canvas id="sheet" width="0" height="0" hidden></canvas>
+    <div class="empty" id="empty">
+      <div>
+        <strong id="emptyTitle">Loading…</strong>
+        <span id="emptyText">Drop two or more textures of the same size anywhere on the page.</span>
+        <div class="buttons"><button type="button" id="emptyAdd">＋ Add textures…</button></div>
+      </div>
+    </div>
+  </div>
+  <div class="statusbar"><span id="status"></span><span id="info"></span></div>
 </main>
+<div id="dropOverlay" hidden>Drop textures to add them</div>
 <script src="ct_web.js"></script>
 <script src="app.js"></script>
 </body>

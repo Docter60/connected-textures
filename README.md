@@ -597,7 +597,10 @@ with any of the options above, and opens the sheet.
 
 [web/](web/) is a page that does all of this in the browser, with nothing uploaded: add or drop
 textures, choose the layout and settings, and the sheet and preview update as you change them.
-It saves the sheet, preview, mask and every engine file. To build it, with
+The view zooms with the mouse wheel, the − and + buttons or keys, around the pointer; drag it to
+move, and **1:1** or **Fit** (or 0 and F, or a double-click) show the image at its actual size or
+whole. It saves the sheet, preview, mask and every engine file, and remembers your settings
+(not your textures) for the next visit. To build it, with
 [Emscripten](https://emscripten.org):
 
 ```
