@@ -1,0 +1,688 @@
+/**
+ * @file Scripts.cpp
+ *
+ * Scripts implementation file
+ */
+#include "Scripts.h"
+
+#include <algorithm>
+#include <cctype>
+#include <sstream>
+#include <stdexcept>
+
+namespace ct {
+
+namespace {
+
+constexpr int EDGE_ENDS[4][2] = {{0, 1}, {1, 3}, {2, 3}, {0, 2}};
+
+int power(int base, int exponent) {
+    int result = 1;
+    for (int i = 0; i < exponent; ++i)
+        result *= base;
+    return result;
+}
+
+
+/** Sheet column and row of the first-block cell holding each id */
+struct CellFinder {
+    std::vector<SheetCell> cells;
+    int columns = 0, rows = 0;
+
+    CellFinder(const TileSet& set, Layout layout) {
+        sheetSize(set, layout, columns, rows);
+        for (const SheetCell& cell : sheetCells(set, layout))
+            if (cell.variant == 0 && cell.frame == 0 && cell.id != NO_TILE)
+                cells.push_back(cell);
+    }
+
+    const SheetCell* find(int id) const {
+        for (const SheetCell& cell : cells)
+            if (cell.id == id)
+                return &cell;
+        return nullptr;
+    }
+
+    /** Index of the tile in the tile set, counting row by row, or -1 */
+    int index(int id) const {
+        const SheetCell* cell = find(id);
+        return cell ? cell->row * columns + cell->column : -1;
+    }
+};
+
+
+/** Joins numbers with commas */
+std::string list(const std::vector<int>& values) {
+    std::string out;
+    for (size_t i = 0; i < values.size(); ++i)
+        out += (i ? ", " : "") + std::to_string(values[i]);
+    return out;
+}
+
+
+/**
+ * Numbers 0..85183 as three characters each from '0' (48) to '[' (91), which GameMaker 1
+ * strings hold without quotes or backslashes; -1 is stored as 0 after adding 1 to everything
+ */
+std::string encode(const std::vector<int>& values) {
+    std::string out;
+    for (int v : values) {
+        int n = v + 1;
+        if (n < 0 || n >= 44 * 44 * 44)
+            throw std::invalid_argument("The GameMaker 1 script cannot hold a sheet this large");
+        out += (char)(48 + n / (44 * 44));
+        out += (char)(48 + n / 44 % 44);
+        out += (char)(48 + n % 44);
+    }
+    return out;
+}
+
+
+std::string identifier(const std::string& text) {
+    std::string out;
+    for (char c : text)
+        out += std::isalnum((unsigned char)c) ? (char)std::tolower((unsigned char)c) : '_';
+    if (out.empty() || std::isdigit((unsigned char)out[0]))
+        out = "ct_" + out;
+    return out;
+}
+
+
+std::string terrainList(const TileSet& set, const ExportInfo& info) {
+    std::string out;
+    for (int t = 0; t < set.terrains; ++t)
+        out += (t ? ", " : "") + std::to_string(t) + " = " + info.terrainName(t);
+    return out;
+}
+
+
+/** Blob and path tiles: per layer and neighbour mask, the tile set index of the tile to draw */
+std::vector<int> blobLookup(const TileSet& set, const CellFinder& finder, int layer) {
+    std::vector<int> lookup;
+    for (int n = 0; n < 256; ++n) {
+        const int mask = set.kind == TileKind::Path ? n & (BLOB_N | BLOB_E | BLOB_S | BLOB_W) : reduceBlobMask(n);
+        lookup.push_back(finder.index(layer * BLOB_LAYER_STRIDE + mask));
+    }
+    return lookup;
+}
+
+} // namespace
+
+
+CornerPlacement cornerPlacement(const TileSet& set, Layout layout) {
+    if (set.kind != TileKind::Corner)
+        throw std::invalid_argument("Placement tables are for corner tile sets");
+    const CellFinder finder(set, layout);
+    CornerPlacement placement;
+    placement.blockColumns = layoutBlock(set, layout).columns;
+    const int cornerCount = power(set.terrains, 4);
+    placement.base.assign(cornerCount, -1);
+    for (size_t i = 0; i < set.ids.size(); ++i) {
+        const int corners = set.ids[i] % cornerCount;
+        if (placement.base[corners] < 0)
+            placement.base[corners] = (int)i;
+        const SheetCell* cell = finder.find(set.ids[i]);
+        placement.columns.push_back(cell ? cell->column : -1);
+        placement.rows.push_back(cell ? cell->row : -1);
+    }
+    return placement;
+}
+
+
+std::string godotScript(const TileSet& set, Layout layout, const ExportInfo& info) {
+    if (set.kind != TileKind::Corner)
+        throw std::invalid_argument("The Godot script is for corner tile sets; blob tile sets use Godot's terrains");
+    const CornerPlacement placement = cornerPlacement(set, layout);
+    const CellFinder finder(set, layout);
+
+    std::ostringstream plain, cells;
+    for (int t = 0; t < set.terrains; ++t) {
+        CornerTile tile;
+        for (int& c : tile.corners)
+            c = t;
+        const SheetCell* cell = finder.find(set.cornerId(tile));
+        plain << (t ? ", " : "") << "Vector2i(" << (cell ? cell->column : -1) << ", " << (cell ? cell->row : -1) << ")";
+    }
+    for (size_t i = 0; i < placement.columns.size(); ++i)
+        cells << (i ? ", " : "") << (i % 8 == 0 ? "\n\t" : "") << "Vector2i(" << placement.columns[i] << ", "
+              << placement.rows[i] << ")";
+
+    std::ostringstream out;
+    out << "@tool\n"
+        << "extends TileMapLayer\n"
+        << "## Draws the connected tiles of " << info.image << " as a dual grid. Generated by\n"
+        << "## connected-textures.\n"
+        << "##\n"
+        << "## Paint the terrains on the [member world] layer with each terrain's plain tile from the\n"
+        << "## same tile set (" << terrainList(set, info) << "). This layer then draws the\n"
+        << "## connected tiles between the painted cells: it sits half a tile up and left of the world\n"
+        << "## layer and redraws itself whenever the world layer changes, in the editor and in the game.\n"
+        << "## Hide the world layer once this one is set up.\n"
+        << "\n"
+        << "## The layer the terrains are painted on\n"
+        << "@export var world: TileMapLayer:\n"
+        << "\tset(value):\n"
+        << "\t\tif world and world.changed.is_connected(_queue_rebuild):\n"
+        << "\t\t\tworld.changed.disconnect(_queue_rebuild)\n"
+        << "\t\tworld = value\n"
+        << "\t\tif world:\n"
+        << "\t\t\tworld.changed.connect(_queue_rebuild)\n"
+        << "\t\t_queue_rebuild()\n"
+        << "\n"
+        << "## The tile set source that holds the sheet\n"
+        << "@export var source_id := 0\n"
+        << "\n"
+        << "## Changes which crossings and variants are picked; each edge and cell keeps its pick\n"
+        << "@export var pick_seed := 0:\n"
+        << "\tset(value):\n"
+        << "\t\tpick_seed = value\n"
+        << "\t\t_queue_rebuild()\n"
+        << "\n"
+        << "const TILE_SIZE := Vector2i(" << set.tileWidth << ", " << set.tileHeight << ")\n"
+        << "const TERRAINS := " << set.terrains << "\n"
+        << "const CROSSINGS := " << set.crossings << "\n"
+        << "const VARIANTS := " << set.variants << "\n"
+        << "const BLOCK_COLUMNS := " << placement.blockColumns << "\n"
+        << "## Atlas coordinates of each terrain's plain tile, lowest terrain first\n"
+        << "const PLAIN := [" << plain.str() << "]\n"
+        << "## For each corner index (the terrains of the top-left, top-right, bottom-left and\n"
+        << "## bottom-right corners as digits, top-left lowest), its first tile in CELLS\n"
+        << "const BASE := [" << list(placement.base) << "]\n"
+        << "## Atlas coordinates of every tile; a corner index has a tile for every combination of\n"
+        << "## crossings on its crossed edges (digits in the order top, right, bottom, left)\n"
+        << "const CELLS := [" << cells.str() << "\n]\n"
+        << "## The corners at the ends of the top, right, bottom and left edges\n"
+        << "const EDGES := [[0, 1], [1, 3], [2, 3], [0, 2]]\n"
+        << "\n"
+        << "var _pending := false\n"
+        << "\n"
+        << "\n"
+        << "func _ready() -> void:\n"
+        << "\t_queue_rebuild()\n"
+        << "\n"
+        << "\n"
+        << "## Redraws every tile; happens by itself when the world layer changes\n"
+        << "func rebuild() -> void:\n"
+        << "\t_pending = false\n"
+        << "\tclear()\n"
+        << "\tif world == null:\n"
+        << "\t\treturn\n"
+        << "\tposition = world.position - Vector2(TILE_SIZE) / 2.0\n"
+        << "\tvar used := world.get_used_rect()\n"
+        << "\tfor y in range(used.position.y, used.end.y + 1):\n"
+        << "\t\tfor x in range(used.position.x, used.end.x + 1):\n"
+        << "\t\t\tupdate_tile(Vector2i(x, y))\n"
+        << "\n"
+        << "\n"
+        << "## Redraws the tile whose bottom-right corner is world cell [param cell]. A world cell is a\n"
+        << "## corner of four tiles: [param cell] and the cells right, below and below right of it.\n"
+        << "func update_tile(cell: Vector2i) -> void:\n"
+        << "\tvar x := cell.x\n"
+        << "\tvar y := cell.y\n"
+        << "\tvar c: Array[int] = [_terrain(x - 1, y - 1), _terrain(x, y - 1), _terrain(x - 1, y), _terrain(x, y)]\n"
+        << "\tvar tile: int = BASE[c[0] + TERRAINS * (c[1] + TERRAINS * (c[2] + TERRAINS * c[3]))]\n"
+        << "\tif tile < 0:\n"
+        << "\t\terase_cell(cell)\n"
+        << "\t\treturn\n"
+        << "\t# Crossings are picked per edge: horizontal edges by their left end, vertical ones by their top\n"
+        << "\tvar keys: Array[Vector3i] = [Vector3i(x, y, 1), Vector3i(x + 1, y, 2), Vector3i(x, y + 1, 1), Vector3i(x, y, 2)]\n"
+        << "\tvar digit := 1\n"
+        << "\tfor e in 4:\n"
+        << "\t\tif c[EDGES[e][0]] != c[EDGES[e][1]]:\n"
+        << "\t\t\ttile += _pick(keys[e], CROSSINGS) * digit\n"
+        << "\t\t\tdigit *= CROSSINGS\n"
+        << "\tvar coords: Vector2i = CELLS[tile]\n"
+        << "\tif coords.x < 0:\n"
+        << "\t\terase_cell(cell)\n"
+        << "\t\treturn\n"
+        << "\tcoords.x += _pick(Vector3i(x, y, 3), VARIANTS) * BLOCK_COLUMNS\n"
+        << "\tset_cell(cell, source_id, coords)\n"
+        << "\n"
+        << "\n"
+        << "func _queue_rebuild() -> void:\n"
+        << "\tif not _pending:\n"
+        << "\t\t_pending = true\n"
+        << "\t\trebuild.call_deferred()\n"
+        << "\n"
+        << "\n"
+        << "func _terrain(x: int, y: int) -> int:\n"
+        << "\treturn maxi(PLAIN.find(world.get_cell_atlas_coords(Vector2i(x, y))), 0)\n"
+        << "\n"
+        << "\n"
+        << "func _pick(key: Vector3i, count: int) -> int:\n"
+        << "\tif count <= 1:\n"
+        << "\t\treturn 0\n"
+        << "\treturn posmod(hash(Vector3i(key.x, key.y, key.z + pick_seed * 4)), count)\n";
+    return out.str();
+}
+
+
+std::string gmlScript(const TileSet& set, Layout layout, const std::string& prefixText, const ExportInfo& info) {
+    const std::string prefix = identifier(prefixText);
+    const CellFinder finder(set, layout);
+    const std::string pick = prefix + "_pick";
+
+    std::ostringstream out;
+    out << "// Generated by connected-textures for " << info.image << " (" << layoutInfo(layout).name
+        << " layout), for GameMaker Studio 2.3 and later.\n"
+        << "// Terrains: " << terrainList(set, info) << ".\n"
+        << "\n";
+
+    if (set.kind == TileKind::Corner) {
+        const CornerPlacement placement = cornerPlacement(set, layout);
+        std::vector<int> indices;
+        for (size_t i = 0; i < placement.columns.size(); ++i)
+            indices.push_back(placement.columns[i] < 0 ? -1 : placement.rows[i] * finder.columns + placement.columns[i]);
+        out << "/// @func " << prefix << "_place(tilemap, grid, [seed])\n"
+            << "/// @desc Fills a tile map from a ds_grid of terrain numbers, one per map point: tile (i, j)\n"
+            << "///       is drawn between grid points (i, j), (i + 1, j), (i, j + 1) and (i + 1, j + 1).\n"
+            << "///       If your grid cells are map cells, place the tile layer half a tile up and left.\n";
+        if (!indices.empty() && std::find(indices.begin(), indices.end(), 0) != indices.end())
+            out << "///       GameMaker keeps tile 0 of a tile set empty, so the tile in the sheet's first cell\n"
+                << "///       (" << info.terrainName(0) << " all round) is left empty: fill a tile layer below with "
+                << info.terrainName(0) << ".\n";
+        out << "/// @param {Id.TileMapElement} tilemap  the tile map, using the sheet's tile set\n"
+            << "/// @param {Id.DsGrid} grid  terrain numbers\n"
+            << "/// @param {Real} [seed]  changes which crossings and variants are picked\n"
+            << "function " << prefix << "_place(_tilemap, _grid, _seed = 0) {\n"
+            << "    static _base = [" << list(placement.base) << "];\n"
+            << "    static _tiles = [" << list(indices) << "];\n"
+            << "    var _terrains = " << set.terrains << ", _crossings = " << set.crossings << ", _variants = "
+            << set.variants << ", _block = " << placement.blockColumns << ";\n"
+            << "    var _w = ds_grid_width(_grid), _h = ds_grid_height(_grid);\n"
+            << "    for (var _j = 0; _j < _h - 1; _j++) {\n"
+            << "        for (var _i = 0; _i < _w - 1; _i++) {\n"
+            << "            var _c0 = _grid[# _i, _j], _c1 = _grid[# _i + 1, _j];\n"
+            << "            var _c2 = _grid[# _i, _j + 1], _c3 = _grid[# _i + 1, _j + 1];\n"
+            << "            var _tile = _base[_c0 + _terrains * (_c1 + _terrains * (_c2 + _terrains * _c3))];\n"
+            << "            if (_tile < 0) { tilemap_set(_tilemap, 0, _i, _j); continue; }\n"
+            << "            // Crossings per edge: horizontal edges by their left end, vertical ones by their top\n"
+            << "            var _digit = 1;\n"
+            << "            if (_c0 != _c1) { _tile += " << pick << "(_i, _j, 1, _seed, _crossings) * _digit; _digit *= _crossings; }\n"
+            << "            if (_c1 != _c3) { _tile += " << pick << "(_i + 1, _j, 2, _seed, _crossings) * _digit; _digit *= _crossings; }\n"
+            << "            if (_c2 != _c3) { _tile += " << pick << "(_i, _j + 1, 1, _seed, _crossings) * _digit; _digit *= _crossings; }\n"
+            << "            if (_c0 != _c2) { _tile += " << pick << "(_i, _j, 2, _seed, _crossings) * _digit; _digit *= _crossings; }\n"
+            << "            var _index = _tiles[_tile];\n"
+            << "            if (_index >= 0) _index += " << pick << "(_i, _j, 3, _seed, _variants) * _block;\n"
+            << "            tilemap_set(_tilemap, max(_index, 0), _i, _j);\n"
+            << "        }\n"
+            << "    }\n"
+            << "}\n";
+    } else {
+        const int layers = set.layered ? set.terrains - 1 : 1;
+        std::vector<int> lookup;
+        for (int layer = 0; layer < layers; ++layer) {
+            std::vector<int> part = blobLookup(set, finder, layer);
+            lookup.insert(lookup.end(), part.begin(), part.end());
+        }
+        // GameMaker keeps tile 0 empty, so a plain tile in the first cell cannot be drawn
+        const int plain = finder.index(BLOB_EMPTY) > 0 ? finder.index(BLOB_EMPTY) : -1;
+        const int block = layoutBlock(set, layout).columns;
+        out << "/// @func " << prefix << "_place(tilemap, grid, [terrain], [seed])\n"
+            << "/// @desc Fills a tile map from a ds_grid of terrain numbers, one per map cell. Cells of\n"
+            << "///       [terrain] or higher get the tile that matches their "
+            << (set.kind == TileKind::Path ? "side neighbours" : "neighbours") << "; "
+            << (set.layered ? "other cells are left\n///       empty, so stack a tile layer per terrain over one filled with terrain 0"
+                            : plain >= 0 ? "other cells get the\n///       plain bottom texture"
+                                         : "other cells are left\n///       empty; put the plain bottom texture on a layer below")
+            << (set.layered && plain >= 0 ? "\n///       (call with terrain 0 to fill a layer with the plain lowest terrain).\n" : ".\n")
+            << "/// @param {Id.TileMapElement} tilemap  the tile map, using the sheet's tile set\n"
+            << "/// @param {Id.DsGrid} grid  terrain numbers\n"
+            << "/// @param {Real} [terrain]  the terrain to place (default 1)\n"
+            << "/// @param {Real} [seed]  changes which variants are picked\n"
+            << "function " << prefix << "_place(_tilemap, _grid, _terrain = 1, _seed = 0) {\n"
+            << "    static _lookup = [" << list(lookup) << "];\n"
+            << "    var _plain = " << plain << ", _variants = " << set.variants << ", _block = " << block << ";\n"
+            << "    var _w = ds_grid_width(_grid), _h = ds_grid_height(_grid);\n"
+            << "    for (var _j = 0; _j < _h; _j++) {\n"
+            << "        for (var _i = 0; _i < _w; _i++) {\n"
+            << "            var _index = " << (set.layered ? "(_terrain == 0) ? _plain : -1" : "_plain") << ";\n"
+            << "            if (_terrain > 0 && _grid[# _i, _j] >= _terrain) {\n"
+            << "                // Neighbours of the terrain: N 1, NE 2, E 4, SE 8, S 16, SW 32, W 64, NW 128\n"
+            << "                var _n = 0;\n"
+            << "                if (_j > 0 && _grid[# _i, _j - 1] >= _terrain) _n += 1;\n"
+            << "                if (_i < _w - 1 && _j > 0 && _grid[# _i + 1, _j - 1] >= _terrain) _n += 2;\n"
+            << "                if (_i < _w - 1 && _grid[# _i + 1, _j] >= _terrain) _n += 4;\n"
+            << "                if (_i < _w - 1 && _j < _h - 1 && _grid[# _i + 1, _j + 1] >= _terrain) _n += 8;\n"
+            << "                if (_j < _h - 1 && _grid[# _i, _j + 1] >= _terrain) _n += 16;\n"
+            << "                if (_i > 0 && _j < _h - 1 && _grid[# _i - 1, _j + 1] >= _terrain) _n += 32;\n"
+            << "                if (_i > 0 && _grid[# _i - 1, _j] >= _terrain) _n += 64;\n"
+            << "                if (_i > 0 && _j > 0 && _grid[# _i - 1, _j - 1] >= _terrain) _n += 128;\n"
+            << "                _index = _lookup[(" << (set.layered ? "_terrain - 1" : "0") << ") * 256 + _n];\n"
+            << "            }\n"
+            << "            if (_index >= 0) _index += " << pick << "(_i, _j, 3, _seed, _variants) * _block;\n"
+            << "            tilemap_set(_tilemap, max(_index, 0), _i, _j);\n"
+            << "        }\n"
+            << "    }\n"
+            << "}\n";
+    }
+    out << "\n"
+        << "/// @func " << pick << "(x, y, salt, seed, count)\n"
+        << "/// @desc A number from 0 to count - 1 that depends only on its arguments\n"
+        << "/// (plain arithmetic, exact in GameMaker's numbers; x, y and seed must not be negative)\n"
+        << "function " << pick << "(_x, _y, _salt, _seed, _count) {\n"
+        << "    if (_count <= 1) return 0;\n"
+        << "    var _h = (_x * 92821 + _y * 68917 + (_salt + _seed * 4) * 51787 + 12345) mod 2147483647;\n"
+        << "    _h = (_h * 48271) mod 2147483647;\n"
+        << "    _h = (_h * 48271) mod 2147483647;\n"
+        << "    return _h mod _count;\n"
+        << "}\n";
+    return out.str();
+}
+
+
+std::string gml1Script(const TileSet& set, Layout layout, const std::string& scriptName, int padding) {
+    if (set.frames > 1 || set.layered)
+        throw std::invalid_argument("The GameMaker 1 script places still tiles of two terrains, or corner tiles");
+    const CellFinder finder(set, layout);
+    const int strideX = set.tileWidth + 2 * padding, strideY = set.tileHeight + 2 * padding;
+
+    std::ostringstream out;
+    auto placeTile = [&](const std::string& cell, const std::string& x, const std::string& y) {
+        out << "            tile_add(bg, " << padding << " + (" << cell << " mod " << finder.columns << ") * " << strideX
+            << ", " << padding << " + (" << cell << " div " << finder.columns << ") * " << strideY
+            << ", tw, th, ox + " << x << " * tw, oy + " << y << " * th, d);\n";
+    };
+    // The same mixing as the newer GML script's pick function, with seed 0
+    auto hash = [&](const std::string& x, const std::string& y, const std::string& salt) {
+        out << "            h = ((" << x << ") * 92821 + (" << y << ") * 68917 + " << salt << " * 51787 + 12345) mod 2147483647;\n"
+            << "            h = (h * 48271) mod 2147483647;\n"
+            << "            h = (h * 48271) mod 2147483647;\n";
+    };
+    // GameMaker 1 has no arrays literals: tables are strings of three characters per number
+    auto decode = [&](const std::string& table, const std::string& position) {
+        return "((ord(string_char_at(" + table + ", " + position + " * 3 + 1)) - 48) * 1936 + (ord(string_char_at(" + table +
+               ", " + position + " * 3 + 2)) - 48) * 44 + ord(string_char_at(" + table + ", " + position + " * 3 + 3)) - 49)";
+    };
+
+    if (set.kind == TileKind::Corner) {
+        const CornerPlacement placement = cornerPlacement(set, layout);
+        std::vector<int> indices;
+        for (size_t i = 0; i < placement.columns.size(); ++i)
+            indices.push_back(placement.columns[i] < 0 ? -1 : placement.rows[i] * finder.columns + placement.columns[i]);
+        out << "/// " << scriptName << "(background, grid, x, y, depth)\n"
+            << "// Generated by connected-textures for a " << set.tileWidth << "x" << set.tileHeight
+            << " tile sheet in the " << layoutInfo(layout).name << " layout.\n"
+            << "// Adds a tile between every four points of a ds_grid of terrain numbers (0 to "
+            << set.terrains - 1 << "):\n"
+            << "// tile (i, j) is drawn between points (i, j), (i + 1, j), (i, j + 1) and (i + 1, j + 1).\n"
+            << "// background: the background resource holding the sheet; x, y: room position of tile (0, 0)\n"
+            << "// (if your grid holds map cells, use half a tile up and left of where cell (0, 0) is drawn).\n"
+            << "var bg, grid, ox, oy, d, tw, th, gw, gh, i, j, c0, c1, c2, c3, tile, digit, cell, h, base, tiles;\n"
+            << "bg = argument0;\n"
+            << "grid = argument1;\n"
+            << "ox = argument2;\n"
+            << "oy = argument3;\n"
+            << "d = argument4;\n"
+            << "tw = " << set.tileWidth << ";\n"
+            << "th = " << set.tileHeight << ";\n"
+            << "base = \"" << encode(placement.base) << "\";\n"
+            << "tiles = \"" << encode(indices) << "\";\n"
+            << "gw = ds_grid_width(grid);\n"
+            << "gh = ds_grid_height(grid);\n"
+            << "for (j = 0; j < gh - 1; j += 1) {\n"
+            << "    for (i = 0; i < gw - 1; i += 1) {\n"
+            << "        c0 = ds_grid_get(grid, i, j);\n"
+            << "        c1 = ds_grid_get(grid, i + 1, j);\n"
+            << "        c2 = ds_grid_get(grid, i, j + 1);\n"
+            << "        c3 = ds_grid_get(grid, i + 1, j + 1);\n"
+            << "        tile = " << decode("base", "(c0 + " + std::to_string(set.terrains) + " * (c1 + " +
+                                                    std::to_string(set.terrains) + " * (c2 + " +
+                                                    std::to_string(set.terrains) + " * c3)))")
+            << ";\n";
+        if (set.crossings > 1) {
+            out << "        // Crossings per edge: horizontal edges by their left end, vertical ones by their top\n"
+                << "        digit = 1;\n";
+            const char* keys[4][3] = {{"i", "j", "1"}, {"i + 1", "j", "2"}, {"i", "j + 1", "1"}, {"i", "j", "2"}};
+            const char* ends[4][2] = {{"c0", "c1"}, {"c1", "c3"}, {"c2", "c3"}, {"c0", "c2"}};
+            for (int e = 0; e < 4; ++e) {
+                out << "        if (" << ends[e][0] << " != " << ends[e][1] << ") {\n";
+                hash(keys[e][0], keys[e][1], keys[e][2]);
+                out << "            tile += (h mod " << set.crossings << ") * digit;\n"
+                    << "            digit *= " << set.crossings << ";\n"
+                    << "        }\n";
+            }
+        }
+        out << "        cell = -1;\n"
+            << "        if (tile >= 0) cell = " << decode("tiles", "tile") << ";\n";
+        if (set.variants > 1) {
+            out << "        if (cell >= 0) {\n";
+            hash("i", "j", "3");
+            out << "            cell += (h mod " << set.variants << ") * " << placement.blockColumns << ";\n"
+                << "        }\n";
+        }
+        out << "        if (cell >= 0) {\n";
+        placeTile("cell", "i", "j");
+        out << "        }\n"
+            << "    }\n"
+            << "}\n";
+        return out.str();
+    }
+
+    if (layout != Layout::Blob && layout != Layout::GameMaker && layout != Layout::Paths)
+        throw std::invalid_argument("The GameMaker 1 script needs the blob, gamemaker or paths layout for blob and path tiles");
+    if (set.variants > 1)
+        throw std::invalid_argument("The GameMaker 1 script places blob and path tiles of one variant");
+    // For every neighbour mask, the sheet cell of its tile, as one character from '(' (40) on;
+    // that range has no quotes or backslashes
+    std::string lookup;
+    for (int index : blobLookup(set, finder, 0))
+        lookup += (char)(40 + index);
+    const int emptyCell = finder.index(BLOB_EMPTY);
+
+    out << "/// " << scriptName << "(background, grid, x, y, depth)\n"
+        << "// Generated by connected-textures for a " << set.tileWidth << "x" << set.tileHeight
+        << " tile sheet in the " << layoutInfo(layout).name << " layout.\n"
+        << "// Adds a tile for every cell of a ds_grid: cells that are not 0 get the tile of top texture\n"
+        << "// that matches their " << (set.kind == TileKind::Path ? "side neighbours" : "neighbours")
+        << (emptyCell >= 0 ? ", and cells that are 0 get the plain bottom texture.\n" : "; cells that are 0 are left empty.\n")
+        << "// background: the background resource holding the sheet; x, y: room position of cell (0, 0)\n"
+        << "var bg, grid, ox, oy, d, tw, th, gw, gh, i, j, n, cell, lookup;\n"
+        << "bg = argument0;\n"
+        << "grid = argument1;\n"
+        << "ox = argument2;\n"
+        << "oy = argument3;\n"
+        << "d = argument4;\n"
+        << "tw = " << set.tileWidth << ";\n"
+        << "th = " << set.tileHeight << ";\n"
+        << "lookup = \"" << lookup << "\";\n"
+        << "gw = ds_grid_width(grid);\n"
+        << "gh = ds_grid_height(grid);\n"
+        << "for (j = 0; j < gh; j += 1) {\n"
+        << "    for (i = 0; i < gw; i += 1) {\n"
+        << "        cell = -1;\n"
+        << "        if (ds_grid_get(grid, i, j) != 0) {\n"
+        << "            // Neighbours that are top texture: N 1, NE 2, E 4, SE 8, S 16, SW 32, W 64, NW 128\n"
+        << "            n = 0;\n";
+    const struct {
+        int dx, dy, bit;
+    } neighbours[8] = {{0, -1, 1}, {1, -1, 2}, {1, 0, 4}, {1, 1, 8}, {0, 1, 16}, {-1, 1, 32}, {-1, 0, 64}, {-1, -1, 128}};
+    for (const auto& nb : neighbours) {
+        std::string x = nb.dx == 0 ? "i" : (nb.dx > 0 ? "i + 1" : "i - 1");
+        std::string y = nb.dy == 0 ? "j" : (nb.dy > 0 ? "j + 1" : "j - 1");
+        std::string inside;
+        if (nb.dx < 0) inside += "i > 0";
+        if (nb.dx > 0) inside += "i < gw - 1";
+        if (nb.dy != 0) inside += std::string(inside.empty() ? "" : " && ") + (nb.dy < 0 ? "j > 0" : "j < gh - 1");
+        out << "            if (" << inside << ") { if (ds_grid_get(grid, " << x << ", " << y << ") != 0) n += "
+            << nb.bit << "; }\n";
+    }
+    out << "            cell = ord(string_char_at(lookup, n + 1)) - 40;\n"
+        << "        }";
+    if (emptyCell >= 0)
+        out << " else {\n            cell = " << emptyCell << ";\n        }";
+    out << "\n"
+        << "        if (cell >= 0) {\n";
+    placeTile("cell", "i", "j");
+    out << "        }\n"
+        << "    }\n"
+        << "}\n";
+    return out.str();
+}
+
+
+namespace {
+
+void checkShaderSet(const TileSet& set) {
+    if (set.layered)
+        throw std::invalid_argument("Runtime shaders need a set that is not layered (corner tiles, or blob and path "
+                                    "tiles of two terrains)");
+    if (set.terrains > 5)
+        throw std::invalid_argument("Runtime shaders mix up to five terrains (the mask has four channels)");
+}
+
+const char* const CHANNELS = "rgba";
+
+} // namespace
+
+
+std::string godotShader(const TileSet& set, const ExportInfo& info) {
+    checkShaderSet(set);
+    std::ostringstream out;
+    out << "// Generated by connected-textures: mixes " << set.terrains << " terrain textures by the mask sheet.\n"
+        << "// Terrains: " << terrainList(set, info) << ".\n"
+        << "//\n"
+        << "// 1. Make the tile set from the mask sheet (written with --mask) in place of the colour sheet; it\n"
+        << "//    has the same layout, so a generated .tres works if you point it at the mask image.\n"
+        << "// 2. Give the TileMapLayer a ShaderMaterial with this shader, and set the terrain textures.\n"
+        << "// Textures repeat across the world at their own size (times texture_scale), so they can be any\n"
+        << "// size, animated (AnimatedTexture) or changed while the game runs.\n"
+        << (set.terrains == 5 ? "// The mask's alpha channel holds a weight: import it with \"Fix Alpha Border\" off.\n" : "")
+        << "shader_type canvas_item;\n\n";
+    for (int t = 0; t < set.terrains; ++t)
+        out << "/** " << info.terrainName(t) << " */\n"
+            << "uniform sampler2D terrain_" << t << " : source_color, repeat_enable, filter_linear_mipmap;\n";
+    out << "/** World pixels per texture pixel */\n"
+        << "uniform vec2 texture_scale = vec2(1.0);\n"
+        << "\n"
+        << "varying vec2 world_position;\n"
+        << "varying vec4 modulate;\n"
+        << "\n"
+        << "void vertex() {\n"
+        << "\tworld_position = (MODEL_MATRIX * vec4(VERTEX, 0.0, 1.0)).xy;\n"
+        << "\tmodulate = COLOR;\n"
+        << "}\n"
+        << "\n"
+        << "void fragment() {\n"
+        << "\tvec4 mask = texture(TEXTURE, UV);\n";
+    for (int t = 0; t < set.terrains; ++t)
+        out << "\tvec4 color_" << t << " = texture(terrain_" << t << ", world_position / (vec2(textureSize(terrain_" << t
+            << ", 0)) * texture_scale));\n";
+    out << "\tvec4 color = color_0;\n";
+    for (int t = 1; t < set.terrains; ++t)
+        out << "\tcolor = mix(color, color_" << t << ", mask." << CHANNELS[t - 1] << ");\n";
+    out << "\tCOLOR = color * modulate;\n"
+        << "}\n";
+    return out.str();
+}
+
+
+GameMakerShader gameMakerShader(const TileSet& set, const ExportInfo& info, const std::string& nameText) {
+    checkShaderSet(set);
+    const std::string name = identifier(nameText);
+    GameMakerShader shader;
+    shader.vertex = "// Generated by connected-textures: passes the world position on to " + name + ".fsh\n"
+                    "attribute vec3 in_Position;\n"
+                    "attribute vec4 in_Colour;\n"
+                    "attribute vec2 in_TextureCoord;\n"
+                    "\n"
+                    "varying vec2 v_vTexcoord;\n"
+                    "varying vec4 v_vColour;\n"
+                    "varying vec2 v_vWorld;\n"
+                    "\n"
+                    "void main() {\n"
+                    "    vec4 position = vec4(in_Position.x, in_Position.y, in_Position.z, 1.0);\n"
+                    "    gl_Position = gm_Matrices[MATRIX_WORLD_VIEW_PROJECTION] * position;\n"
+                    "    v_vColour = in_Colour;\n"
+                    "    v_vTexcoord = in_TextureCoord;\n"
+                    "    v_vWorld = (gm_Matrices[MATRIX_WORLD] * position).xy;\n"
+                    "}\n";
+
+    std::ostringstream f;
+    f << "// Generated by connected-textures: mixes " << set.terrains << " terrain textures by the mask sheet.\n"
+      << "// Terrains: " << terrainList(set, info) << ". Set up with " << name << "_set (see " << name << "_setup.gml).\n"
+      << "varying vec2 v_vTexcoord;\n"
+      << "varying vec4 v_vColour;\n"
+      << "varying vec2 v_vWorld;\n"
+      << "\n";
+    for (int t = 0; t < set.terrains; ++t)
+        f << "uniform sampler2D u_terrain" << t << ";\n"
+          << "uniform vec4 u_uvs" << t << ";  // the sprite's place on its texture page (sprite_get_uvs)\n"
+          << "uniform vec2 u_size" << t << ";  // the sprite's size in world pixels\n";
+    f << "\n"
+      << "vec4 terrain(sampler2D page, vec4 uvs, vec2 size) {\n"
+      << "    // Repeat the sprite across the world inside its part of the texture page\n"
+      << "    vec2 repeat = fract(v_vWorld / size);\n"
+      << "    return texture2D(page, mix(uvs.xy, uvs.zw, repeat));\n"
+      << "}\n"
+      << "\n"
+      << "void main() {\n"
+      << "    vec4 mask = texture2D(gm_BaseTexture, v_vTexcoord);\n"
+      << "    vec4 color = terrain(u_terrain0, u_uvs0, u_size0);\n";
+    for (int t = 1; t < set.terrains; ++t)
+        f << "    color = mix(color, terrain(u_terrain" << t << ", u_uvs" << t << ", u_size" << t << "), mask."
+          << CHANNELS[t - 1] << ");\n";
+    f << "    gl_FragColor = v_vColour * color;\n"
+      << "}\n";
+    shader.fragment = f.str();
+
+    std::ostringstream g;
+    g << "// Generated by connected-textures for the shader " << name << " (GameMaker Studio 2.3 and later).\n"
+      << "// Make a shader resource called " << name << " with " << name << ".vsh and " << name << ".fsh, and a tile\n"
+      << "// set from the mask sheet (written with --mask), laid out like the colour sheet.\n"
+      << "// Terrains: " << terrainList(set, info) << ".\n"
+      << "\n"
+      << "/// @func " << name << "_set(sprites, [scale])\n"
+      << "/// @desc Starts drawing with the shader; draw the tile map (draw_tilemap), then call shader_reset().\n"
+      << "///       Or call it from a layer's begin script and shader_reset from its end script.\n"
+      << "/// @param {Array<Asset.GMSprite>} sprites  a sprite per terrain, lowest first\n"
+      << "/// @param {Real} [scale]  world pixels per texture pixel\n"
+      << "function " << name << "_set(_sprites, _scale = 1) {\n"
+      << "    shader_set(" << name << ");\n"
+      << "    for (var _t = 0; _t < " << set.terrains << "; _t++) {\n"
+      << "        var _sprite = _sprites[_t];\n"
+      << "        texture_set_stage(shader_get_sampler_index(" << name << ", \"u_terrain\" + string(_t)), sprite_get_texture(_sprite, 0));\n"
+      << "        var _uvs = sprite_get_uvs(_sprite, 0);\n"
+      << "        shader_set_uniform_f(shader_get_uniform(" << name << ", \"u_uvs\" + string(_t)), _uvs[0], _uvs[1], _uvs[2], _uvs[3]);\n"
+      << "        shader_set_uniform_f(shader_get_uniform(" << name << ", \"u_size\" + string(_t)),\n"
+      << "            sprite_get_width(_sprite) * _scale, sprite_get_height(_sprite) * _scale);\n"
+      << "    }\n"
+      << "}\n";
+    shader.setup = g.str();
+    return shader;
+}
+
+
+std::string glslShader(const TileSet& set, const ExportInfo& info) {
+    checkShaderSet(set);
+    std::ostringstream out;
+    out << "// Generated by connected-textures: mixes " << set.terrains << " terrain textures by the mask sheet.\n"
+        << "// Terrains: " << terrainList(set, info) << ".\n"
+        << "// Draw the tile map with the mask sheet (--mask) as its tiles; pass each fragment's mask\n"
+        << "// coordinate and world position from the vertex shader. Terrain textures should repeat.\n"
+        << "#version 330 core\n"
+        << "\n"
+        << "in vec2 maskCoord;      // texture coordinate in the mask sheet\n"
+        << "in vec2 worldPosition;  // in world pixels\n"
+        << "out vec4 fragColor;\n"
+        << "\n"
+        << "uniform sampler2D maskSheet;\n";
+    for (int t = 0; t < set.terrains; ++t)
+        out << "uniform sampler2D terrain" << t << ";  // " << info.terrainName(t) << "\n";
+    out << "uniform vec2 textureScale = vec2(1.0);  // world pixels per texture pixel\n"
+        << "\n"
+        << "vec4 terrain(sampler2D image) {\n"
+        << "    return texture(image, worldPosition / (vec2(textureSize(image, 0)) * textureScale));\n"
+        << "}\n"
+        << "\n"
+        << "void main() {\n"
+        << "    vec4 mask = texture(maskSheet, maskCoord);\n"
+        << "    vec4 color = terrain(terrain0);\n";
+    for (int t = 1; t < set.terrains; ++t)
+        out << "    color = mix(color, terrain(terrain" << t << "), mask." << CHANNELS[t - 1] << ");\n";
+    out << "    fragColor = color;\n"
+        << "}\n";
+    return out.str();
+}
+
+} // namespace ct
