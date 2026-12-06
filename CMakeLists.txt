@@ -142,6 +142,21 @@ foreach(target ${CT_WARNING_TARGETS})
     endif()
 endforeach()
 
+# The Godot editor plugin, as a zip to unpack into a project: cmake --build build --target godot_addon
+add_custom_target(godot_addon
+    COMMAND ${CMAKE_COMMAND} -E tar cf ${CMAKE_CURRENT_BINARY_DIR}/connected-textures-godot-addon.zip --format=zip addons
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/packaging/godot
+    COMMENT "Packing connected-textures-godot-addon.zip"
+    VERBATIM)
+
+# The sample Godot project and GameMaker package: cmake --build build --target examples
+add_custom_target(examples
+    COMMAND ${CMAKE_COMMAND} -DCT=$<TARGET_FILE:ct> -DSRC=${CMAKE_CURRENT_SOURCE_DIR}
+            -DOUT=${CMAKE_CURRENT_BINARY_DIR}/examples -P ${CMAKE_CURRENT_SOURCE_DIR}/examples/make_examples.cmake
+    DEPENDS ct
+    COMMENT "Writing the sample projects"
+    VERBATIM)
+
 # The Aseprite extension: cmake --build build --target aseprite_extension
 add_custom_target(aseprite_extension
     COMMAND ${CMAKE_COMMAND} -E tar cf ${CMAKE_CURRENT_BINARY_DIR}/connected-textures.aseprite-extension --format=zip
