@@ -4,6 +4,7 @@
  * The functions the web page (index.html) calls in the WebAssembly build: terrains in as RGBA
  * pixels, the sheet and a preview out as RGBA pixels, and the engine files as text
  */
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <algorithm>
@@ -15,6 +16,8 @@
 #include <vector>
 
 #include "Export.h"
+#include "Level.h"
+#include "Package.h"
 #include "Scripts.h"
 #include "Settings.h"
 #include "TileSet.h"
@@ -30,11 +33,14 @@
 struct CtWebResult {
     ct::TileSet set;
     ct::Layout layout = ct::Layout::Dual;
-    ct::Image sheet, preview, mask;
+    ct::Image sheet, preview, mask, normal;
     int padding = 0;
+    double normalMap = 0.0;   ///< strength of the normal map sheet (0: none)
     double frameRate = 8.0;
     std::vector<std::string> names;
     std::string text;
+    ct::Image map;            ///< the last map drawn by ct_web_render
+    ct::LevelGrid level;      ///< the painted level, for level files (empty: the preview's map)
 };
 using Result = CtWebResult;
 
@@ -134,11 +140,12 @@ CT_WEB const char* ct_web_error() {
  * @param names a name per terrain for the engine files, separated by newlines
  * @param settingsText the text of a settings file ("key = value" lines)
  * @param seed a whole number; a double holds every seed a page needs
+ * @param tileSeeds seeds of single corner tiles, as "id=seed" pairs separated by commas (or empty)
  * @return a handle for the other functions, or null (see ct_web_error)
  */
 CT_WEB Result* ct_web_generate(int count, const uint8_t* const* pixels, int width, int height, const char* names,
                                const char* layoutName, int variants, double seed, const char* settingsText,
-                               int isometric) {
+                               int isometric, const char* tileSeeds) {
     try {
         const auto layout = ct::findLayout(layoutName ? layoutName : "");
         if (!layout)
@@ -156,7 +163,8 @@ CT_WEB Result* ct_web_generate(int count, const uint8_t* const* pixels, int widt
             }
             ct::Image image(width, height, 4, 8);
             std::memcpy(image.pixels.data(), pixels[t], (size_t)width * height * 4);
-            inputs.terrains.push_back(std::move(image));
+            const int band = (int)std::lround(settings.tileable.fraction(std::min(width, height)) * std::min(width, height));
+            inputs.terrains.push_back(ct::makeTileable(image, band));
         }
 
         std::vector<std::string> warnings;
@@ -170,12 +178,21 @@ CT_WEB Result* ct_web_generate(int count, const uint8_t* const* pixels, int widt
         options.variants = std::max(1, variants);
         options.isometric = isometric != 0;
         ct::applyTileSetSettings(settings, width, height, options);
+        std::istringstream pairs(tileSeeds ? tileSeeds : "");
+        std::string pair;
+        while (std::getline(pairs, pair, ',')) {
+            const size_t equals = pair.find('=');
+            if (equals == std::string::npos)
+                continue;
+            options.tileSeeds[std::stoi(pair.substr(0, equals))] = std::stoull(pair.substr(equals + 1));
+        }
 
         auto result = std::make_unique<Result>();
         result->set = ct::generateTileSet(inputs, options);
         result->layout = *layout;
         result->padding = settings.padding;
         result->frameRate = settings.frameRate;
+        result->normalMap = settings.normalMap;
         result->sheet = rgba(ct::composeSheet(result->set, *layout, 0, settings.padding));
         result->preview = rgba(ct::renderPreview(result->set));
         std::istringstream nameLines(names ? names : "");
@@ -193,6 +210,57 @@ CT_WEB Result* ct_web_generate(int count, const uint8_t* const* pixels, int widt
 }
 
 
+/** The map the preview draws, a row per line (see ct_web_render) */
+CT_WEB const char* ct_web_preview_grid(Result* r) {
+    r->text.clear();
+    for (const std::string& row : ct::previewGrid(r->set))
+        r->text += row + "\n";
+    return r->text.c_str();
+}
+
+
+/**
+ * Draws a map: rows of terrain digits separated by newlines (map points for corner sets, cells
+ * for blob and path sets). Its size is ct_web_map_width and ct_web_map_height.
+ *
+ * @return RGBA pixels, or null (see ct_web_error)
+ */
+CT_WEB const uint8_t* ct_web_render(Result* r, const char* grid, int frame) {
+    try {
+        const ct::LevelGrid level = ct::parseLevel(grid ? grid : "");
+        for (const std::string& row : level)
+            for (char c : row)
+                if (ct::levelTerrain(c) >= r->set.terrains)
+                    throw std::invalid_argument("The map has a terrain this set lacks");
+        r->map = rgba(ct::renderMap(r->set, level, std::clamp(frame, 0, r->set.frames - 1)));
+        return r->map.pixels.data();
+    } catch (const std::exception& e) {
+        lastError = e.what();
+        return nullptr;
+    }
+}
+
+CT_WEB int ct_web_map_width(const Result* r) { return r->map.width; }
+CT_WEB int ct_web_map_height(const Result* r) { return r->map.height; }
+
+
+/** Sets the level that level files hold (rows of digits, as for ct_web_render; "" for the preview's map) */
+CT_WEB int ct_web_set_level(Result* r, const char* grid) {
+    try {
+        r->level = grid && *grid ? ct::parseLevel(grid) : ct::LevelGrid();
+        for (const std::string& row : r->level)
+            for (char c : row)
+                if (ct::levelTerrain(c) >= r->set.terrains)
+                    throw std::invalid_argument("The map has a terrain this set lacks");
+        return 1;
+    } catch (const std::exception& e) {
+        r->level.clear();
+        lastError = e.what();
+        return 0;
+    }
+}
+
+
 CT_WEB void ct_web_free(Result* result) {
     delete result;
 }
@@ -200,6 +268,18 @@ CT_WEB void ct_web_free(Result* result) {
 CT_WEB int ct_web_sheet_width(const Result* r) { return r->sheet.width; }
 CT_WEB int ct_web_sheet_height(const Result* r) { return r->sheet.height; }
 CT_WEB const uint8_t* ct_web_sheet_pixels(const Result* r) { return r->sheet.pixels.data(); }
+/** The normal map sheet (same size as the sheet), made when first asked for */
+CT_WEB const uint8_t* ct_web_normal_pixels(Result* r) {
+    try {
+        if (r->normal.empty())
+            r->normal = rgba(ct::composeSheet(r->set, r->layout, ct::NORMAL_LAYER, r->padding));
+        return r->normal.pixels.data();
+    } catch (const std::exception& e) {
+        lastError = e.what();
+        return nullptr;
+    }
+}
+
 CT_WEB int ct_web_preview_width(const Result* r) { return r->preview.width; }
 CT_WEB int ct_web_preview_height(const Result* r) { return r->preview.height; }
 CT_WEB const uint8_t* ct_web_preview_pixels(const Result* r) { return r->preview.pixels.data(); }
@@ -230,9 +310,12 @@ CT_WEB const uint8_t* ct_web_mask_pixels(Result* r) {
 /**
  * An engine file for the sheet saved as `image`: "tiled", "godot", "gamemaker", "json", "gml",
  * "gml1", "gdscript", "godot-shader", "glsl", or the GameMaker shader shd_<name> as
- * "gm-shader-vsh", "gm-shader-fsh" and "gm-shader-setup", "ldtk", or "unity": several files, each
- * its name, '\x1f' and its text, followed by '\x1e'. The shaders draw with the mask sheet:
- * give its name as `image` for a Godot tile set that uses it.
+ * "gm-shader-vsh", "gm-shader-fsh" and "gm-shader-setup", "ldtk" (with the level), or "unity":
+ * (with the normal-map setting, the Godot tile set of the colour sheet lights with <name>_normal.png)
+ * several files, each its name, '\x1f' and its text, followed by '\x1e'. The level (see
+ * ct_web_set_level) as "tmx" (for the Tiled tile set <name>.tsx), "tscn" (for <name>.tres),
+ * "gml-level", "gml1-level" or "level" (text). The shaders draw with the mask sheet: give its
+ * name as `image` for a Godot tile set that uses it.
  *
  * @return the text, or null if this set cannot have that file (see ct_web_error)
  */
@@ -251,10 +334,16 @@ CT_WEB const char* ct_web_export(Result* r, const char* kind, const char* image)
         info.frameRate = r->frameRate;
         const std::string k = kind;
         checkExport(*r, k);
+        const ct::LevelGrid level = r->level.empty() ? ct::previewGrid(r->set) : r->level;
         if (k == "tiled")
             r->text = ct::tiledTileset(r->set, r->layout, info);
-        else if (k == "godot")
+        else if (k == "godot") {
+            // With a normal map, the colour sheet's tile set lights with <name>_normal.png
+            const bool maskSheet = info.name.size() >= 5 && info.name.compare(info.name.size() - 5, 5, "_mask") == 0;
+            if (r->normalMap > 0.0 && !maskSheet)
+                info.normalImage = info.name + "_normal.png";
             r->text = ct::godotTileset(r->set, r->layout, info);
+        }
         else if (k == "gamemaker")
             r->text = ct::gameMakerAutoTile(r->set, r->layout, info);
         else if (k == "json")
@@ -270,7 +359,17 @@ CT_WEB const char* ct_web_export(Result* r, const char* kind, const char* image)
         else if (k == "glsl")
             r->text = ct::glslShader(r->set, info);
         else if (k == "ldtk")
-            r->text = ct::ldtkProject(r->set, r->layout, info);
+            r->text = ct::ldtkProject(r->set, r->layout, info, &level);
+        else if (k == "tmx")
+            r->text = ct::tiledMap(r->set, r->layout, info, level, info.name + ".tsx");
+        else if (k == "tscn")
+            r->text = ct::godotScene(r->set, r->layout, info, level, info.name + ".tres");
+        else if (k == "gml-level")
+            r->text = ct::gmlLevel(level, info.name + "_level", false);
+        else if (k == "gml1-level")
+            r->text = ct::gmlLevel(level, info.name + "_level_gm1", true);
+        else if (k == "level")
+            r->text = ct::levelText(level);
         else if (k == "unity") {
             // Several files: name, unit separator, text, record separator, ...
             r->text.clear();
@@ -288,5 +387,42 @@ CT_WEB const char* ct_web_export(Result* r, const char* kind, const char* image)
         return nullptr;
     }
 }
+
+/**
+ * A package as zip bytes (length: ct_web_bytes_length): "gamemaker" (a .yymps local package) or
+ * "godot" (a Godot project), for the sheet saved as `image`, with the level
+ *
+ * @return the bytes, or null (see ct_web_error)
+ */
+CT_WEB const char* ct_web_package(Result* r, const char* kind, const char* image) {
+    try {
+        ct::ExportInfo info;
+        info.image = image;
+        info.name = image;
+        const size_t dot = info.name.rfind('.');
+        if (dot != std::string::npos)
+            info.name.erase(dot);
+        info.imageWidth = r->sheet.width;
+        info.imageHeight = r->sheet.height;
+        info.terrainNames = r->names;
+        info.padding = r->padding;
+        info.frameRate = r->frameRate;
+        const std::string k = kind;
+        const ct::LevelGrid level = r->level.empty() ? ct::previewGrid(r->set) : r->level;
+        const ct::Image sheet = ct::composeSheet(r->set, r->layout, 0, r->padding);
+        if (k == "gamemaker")
+            r->text = ct::zipArchive(ct::gameMakerPackage(r->set, r->layout, info, sheet, &level));
+        else if (k == "godot")
+            r->text = ct::zipArchive(ct::godotProject(r->set, r->layout, info, sheet, level));
+        else
+            throw std::invalid_argument("Unknown package " + k);
+        return r->text.data();
+    } catch (const std::exception& e) {
+        lastError = e.what();
+        return nullptr;
+    }
+}
+
+CT_WEB int ct_web_bytes_length(const Result* r) { return (int)r->text.size(); }
 
 } // extern "C"

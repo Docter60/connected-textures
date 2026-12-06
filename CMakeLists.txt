@@ -99,12 +99,16 @@ if(EMSCRIPTEN)
     target_compile_options(ct_web PRIVATE -fexceptions)
     # The page, with addresses that change with the files' contents (see web/page.cmake)
     set(CT_WEB_OUT ${CMAKE_CURRENT_BINARY_DIR}/web)
-    add_custom_command(OUTPUT ${CT_WEB_OUT}/index.html ${CT_WEB_OUT}/app.js
+    set(CT_WEB_FILES index.html app.js samples.js worker.js sw.js manifest.webmanifest icon.svg icon-192.png
+        icon-512.png)
+    list(TRANSFORM CT_WEB_FILES PREPEND ${CT_WEB_OUT}/ OUTPUT_VARIABLE CT_WEB_OUTPUTS)
+    list(TRANSFORM CT_WEB_FILES PREPEND web/ OUTPUT_VARIABLE CT_WEB_SOURCES)
+    add_custom_command(OUTPUT ${CT_WEB_OUTPUTS}
         COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_CURRENT_SOURCE_DIR}/web -DOUT=${CT_WEB_OUT}
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/web/page.cmake
-        DEPENDS web/index.html web/app.js web/page.cmake ct_web
+        DEPENDS ${CT_WEB_SOURCES} web/page.cmake ct_web
         COMMENT "Writing the web page")
-    add_custom_target(ct_web_page ALL DEPENDS ${CT_WEB_OUT}/index.html ${CT_WEB_OUT}/app.js)
+    add_custom_target(ct_web_page ALL DEPENDS ${CT_WEB_OUTPUTS})
     return()
 endif()
 
