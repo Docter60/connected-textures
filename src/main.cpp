@@ -13,6 +13,8 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
+#include <map>
 #include <optional>
 #include <iostream>
 #include <random>
@@ -21,6 +23,7 @@
 #include <string>
 #include <vector>
 
+#include "Check.h"
 #include "Cli.h"
 #include "Export.h"
 #include "Level.h"
@@ -793,6 +796,53 @@ void generateAll(const ct::CliOptions& options, const std::vector<ct::CliOptions
 }
 
 
+/** --check: compares the tiles of a sheet where they touch; 1 if some do not join */
+int checkSheetFile(const fs::path& jsonPath) {
+    std::ifstream in(jsonPath, std::ios::binary);
+    if (!in)
+        throw std::runtime_error("Could not read " + jsonPath.string());
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    const ct::SheetDescription description = ct::parseSheetDescription(text);
+    if (description.image.empty())
+        throw std::runtime_error("The sheet description does not name its image");
+    const fs::path image = jsonPath.parent_path() / fs::u8path(description.image);
+    const ct::CheckReport report = ct::checkSheet(ct::loadImage(image), description);
+    std::cout << "Checked " << report.pairs << " pairs of tiles in " << image.string()
+              << " that can lie side by side" << std::endl;
+    if (report.problems.empty()) {
+        std::cout << "Every pair joins." << std::endl;
+        return 0;
+    }
+    std::cout << report.problems.size() << (report.problems.size() == 1 ? " pair does" : " pairs do")
+              << " not join, the worst first:" << std::endl;
+    const size_t shown = std::min<size_t>(report.problems.size(), 20);
+    for (size_t i = 0; i < shown; ++i) {
+        const ct::SeamProblem& p = report.problems[i];
+        std::cout << "  tile " << p.first->index << " (at " << p.first->x << "," << p.first->y << ") with tile "
+                  << p.second->index << " (at " << p.second->x << "," << p.second->y << ") "
+                  << (p.across ? "to its right" : "below it") << ": " << std::lround(p.share * 100)
+                  << "% of the edge jumps, by " << std::lround(p.step) << " on average where "
+                  << std::lround(p.expected) << " is usual" << std::endl;
+    }
+    if (shown < report.problems.size())
+        std::cout << "  and " << report.problems.size() - shown << " more" << std::endl;
+    // The tiles in the most failing pairs are the likeliest to have been changed
+    std::map<int, int> count;
+    for (const ct::SeamProblem& p : report.problems) {
+        ++count[p.first->index];
+        if (p.second->index != p.first->index)
+            ++count[p.second->index];
+    }
+    std::vector<std::pair<int, int>> blame(count.begin(), count.end());
+    std::stable_sort(blame.begin(), blame.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+    std::cout << "Most to blame:";
+    for (size_t i = 0; i < std::min<size_t>(blame.size(), 5); ++i)
+        std::cout << (i ? "," : "") << " tile " << blame[i].first << " (in " << blame[i].second << ")";
+    std::cout << std::endl;
+    return 1;
+}
+
+
 int run(int argc, char* argv[]) {
     ct::CliOptions options = ct::parseCommandLine(argc, argv);
     if (options.help) {
@@ -803,6 +853,8 @@ int run(int argc, char* argv[]) {
         std::cout << "ct " << ct::version() << std::endl;
         return 0;
     }
+    if (!options.check.empty())
+        return checkSheetFile(options.check);
     std::vector<ct::CliOptions> runs;
     fs::path folder;
     if (!options.batch.empty()) {

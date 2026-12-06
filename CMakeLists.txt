@@ -41,6 +41,7 @@ target_compile_options(miniz PRIVATE $<IF:$<C_COMPILER_ID:MSVC>,/W0,-w>)
 # The C++ library: everything except main(), shared by the executable, the C API and the tests
 set(CT_HEADERS
     src/Blend.h
+    src/Check.h
     src/Cli.h
     src/Decorate.h
     src/Export.h
@@ -57,6 +58,7 @@ set(CT_HEADERS
 )
 add_library(ct_core STATIC
     src/Blend.cpp
+    src/Check.cpp
     src/Cli.cpp
     src/Export.cpp
     src/ExportDetail.h
@@ -326,6 +328,11 @@ if(BUILD_TESTING)
     add_test(NAME cli_terrains
              COMMAND ct ${CT_TEST_TERRAINS} -o ${CT_TEST_OUT}/terrains.png --mask --preview ${CT_TEST_OUT}/terrains_preview.png
                      --tiled ${CT_TEST_OUT}/terrains.tsx --godot ${CT_TEST_OUT}/terrains.tres --json ${CT_TEST_OUT}/terrains.json)
+    # The sheets the program writes pass the sheet check
+    add_test(NAME cli_check_terrains COMMAND ct --check ${CT_TEST_OUT}/terrains.json)
+    add_test(NAME cli_check_layered_paths COMMAND ct --check ${CT_TEST_OUT}/layered_paths.json)
+    set_tests_properties(cli_check_terrains PROPERTIES DEPENDS cli_terrains)
+    set_tests_properties(cli_check_layered_paths PROPERTIES DEPENDS cli_layered_paths)
     add_test(NAME cli_layered_gamemaker
              COMMAND ct ${CT_TEST_TERRAINS} -o ${CT_TEST_OUT}/layered.png --layout gamemaker --frames 2 --tide 0.02
                      --gamemaker ${CT_TEST_OUT}/layered.txt --godot ${CT_TEST_OUT}/layered.tres)

@@ -68,6 +68,7 @@ struct CliOptions {
     fs::path gmShader;    ///< GameMaker runtime shader to write (.vsh, .fsh and setup GML)
     fs::path glsl;        ///< GLSL runtime shader to write
     fs::path json;      ///< sheet description to write
+    fs::path check;     ///< --check: a sheet description whose sheet to check, instead of generating
     bool unity = false; ///< write Unity rule tiles and import settings next to the sheet
     fs::path ldtk;      ///< LDtk project to write
     fs::path level;     ///< --level: a painted map of terrains (see Level.h)

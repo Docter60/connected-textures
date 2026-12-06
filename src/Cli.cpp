@@ -103,6 +103,10 @@ void printUsage(std::ostream& out) {
            "      --gm-shader <path>   GameMaker shader: <path>.vsh, <path>.fsh and <path>_setup.gml\n"
            "      --glsl <path.frag>   GLSL 3.30 fragment shader for your own engine\n"
            "\n"
+           "      --check <sheet.json> check a sheet against its description (--json): that every\n"
+           "                           pair of tiles that can lie side by side joins without a\n"
+           "                           step, for example after painting over tiles; generates\n"
+           "                           nothing\n"
            "      --watch              keep running, and generate again whenever an input changes\n"
            "      --batch <manifest>   run every command line in the manifest (one per line,\n"
            "                           without \"ct\"; paths relative to the manifest; # comments)\n"
@@ -320,6 +324,8 @@ CliOptions parseCommandLine(int argc, const char* const argv[]) {
             if (!(in >> colors) || !(in >> std::ws).eof() || colors < 2 || colors > 256)
                 throw UsageError("--colors needs a whole number from 2 to 256, not \"" + text + "\"");
             options.colors = colors;
+        } else if (name == "check") {
+            options.check = value();
         } else if (name == "batch") {
             options.batch = value();
         } else if (name == "atlas") {

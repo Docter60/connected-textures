@@ -20,6 +20,7 @@
 #include <string>
 #include <vector>
 
+#include "Check.h"
 #include "Cli.h"
 #include "Export.h"
 #include "Palette.h"
@@ -1687,6 +1688,81 @@ void testTileableAndNormals() {
 }
 
 
+void testSheetCheck() {
+    // Every pair of tiles that lies side by side in maps is a pair the check compares
+    const int size = 16;
+    struct Case { TileKind kind; int terrains; int crossings; Layout layout; };
+    for (const Case& c : {Case{TileKind::Corner, 3, 2, Layout::Dual}, Case{TileKind::Blob, 2, 1, Layout::Blob},
+                          Case{TileKind::Blob, 3, 1, Layout::Blob}, Case{TileKind::Path, 2, 1, Layout::Paths},
+                          Case{TileKind::Path, 3, 1, Layout::Paths}}) {
+        TileSetInputs inputs;
+        for (int t = 0; t < c.terrains; ++t) {
+            Image image = solidImage(size, size, {(unsigned char)(40 + 70 * t)});
+            for (int y = 0; y < size; ++y)
+                for (int x = 0; x < size; ++x)
+                    image.at(x, y)[0] = (unsigned char)(image.at(x, y)[0] + (x * 7 + y * 13) % 11);
+            inputs.terrains.push_back(image);
+        }
+        TileSetOptions options;
+        options.params = makeParams(size, size);
+        options.kind = c.kind;
+        options.crossings = c.crossings;
+        options.variants = 2;
+        const TileSet set = generateTileSet(inputs, options);
+        ExportInfo info;
+        info.image = "sheet.png";
+        const Image sheet = composeSheet(set, c.layout);
+        info.imageWidth = sheet.width;
+        info.imageHeight = sheet.height;
+        const SheetDescription d = parseSheetDescription(sheetJson(set, c.layout, info));
+        CHECK(d.kind == tileKindName(c.kind) && !d.tiles.empty());
+        auto find = [&](const MapTile& m) -> const CheckTile* {
+            for (const CheckTile& t : d.tiles)
+                if (t.id == m.id && t.variant == m.variant && t.frame == 0)
+                    return &t;
+            return nullptr;
+        };
+        int missed = 0, pairs = 0;
+        for (unsigned seed = 1; seed <= 4; ++seed) {
+            const MapTiles tiles = mapTiles(set, randomGrid(15, 11, c.terrains, seed));
+            for (const std::vector<MapTile>& layer : tiles.layers) {
+                for (int r = 0; r < tiles.rows; ++r) {
+                    for (int col = 0; col < tiles.columns; ++col) {
+                        const MapTile& here = layer[(size_t)r * tiles.columns + col];
+                        if (here.id == NO_TILE)
+                            continue;
+                        for (bool across : {true, false}) {
+                            const int nc = col + (across ? 1 : 0), nr = r + (across ? 0 : 1);
+                            if (nc >= tiles.columns || nr >= tiles.rows)
+                                continue;
+                            const MapTile& next = layer[(size_t)nr * tiles.columns + nc];
+                            if (next.id == NO_TILE)
+                                continue;
+                            const CheckTile *a = find(here), *b = find(next);
+                            ++pairs;
+                            if (!a || !b || !tilesCanTouch(d, *a, *b, across))
+                                ++missed;
+                        }
+                    }
+                }
+            }
+        }
+        CHECK_MSG(pairs > 100 && missed == 0, std::string(tileKindName(c.kind)) + " missed " + std::to_string(missed));
+        // A generated sheet passes; a tile painted over at its edge does not
+        CHECK(checkSheet(sheet, d).problems.empty());
+        Image painted = convertImage(sheet, 4, 8);
+        const CheckTile& victim = d.tiles[d.tiles.size() / 2];
+        for (int y = victim.y; y < victim.y + size; ++y)
+            for (int x = victim.x + size - 3; x < victim.x + size; ++x)
+                painted.at(x, y)[0] = painted.at(x, y)[0] > 128 ? 0 : 255;
+        const CheckReport report = checkSheet(painted, d);
+        CHECK(!report.problems.empty() && (report.problems[0].first == &victim || report.problems[0].second == &victim));
+    }
+    CHECK(throws<std::invalid_argument>([] { parseSheetDescription("{\"kind\": \"corner\""); }));
+    CHECK(throws<std::invalid_argument>([] { parseSheetDescription("[1, 2]"); }));
+}
+
+
 void testIsometric() {
     // A single tile: a 2:1 diamond, opaque inside and clear outside
     Image grey = solidImage(16, 16, {200});
@@ -2136,6 +2212,7 @@ int main() {
         {"shaders", testShaders},
         {"isometric", testIsometric},
         {"tileable and normals", testTileableAndNormals},
+        {"sheet check", testSheetCheck},
         {"image round trip", testImageRoundTrip},
         {"png formats", testPngFormats},
         {"convert image", testConvertImage},
