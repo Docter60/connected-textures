@@ -92,8 +92,14 @@ if(EMSCRIPTEN)
         -sENVIRONMENT=web,worker -fexceptions)
     target_compile_options(ct_core PRIVATE -fexceptions)
     target_compile_options(ct_web PRIVATE -fexceptions)
-    configure_file(web/index.html ${CMAKE_CURRENT_BINARY_DIR}/web/index.html COPYONLY)
-    configure_file(web/app.js ${CMAKE_CURRENT_BINARY_DIR}/web/app.js COPYONLY)
+    # The page, with addresses that change with the files' contents (see web/page.cmake)
+    set(CT_WEB_OUT ${CMAKE_CURRENT_BINARY_DIR}/web)
+    add_custom_command(OUTPUT ${CT_WEB_OUT}/index.html ${CT_WEB_OUT}/app.js
+        COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_CURRENT_SOURCE_DIR}/web -DOUT=${CT_WEB_OUT}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/web/page.cmake
+        DEPENDS web/index.html web/app.js web/page.cmake ct_web
+        COMMENT "Writing the web page")
+    add_custom_target(ct_web_page ALL DEPENDS ${CT_WEB_OUT}/index.html ${CT_WEB_OUT}/app.js)
     return()
 endif()
 

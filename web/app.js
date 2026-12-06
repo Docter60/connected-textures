@@ -620,11 +620,22 @@ function setup() {
   $("saveMask").onclick = saveMask;
   status("Loading…", "busy");
   updateEmpty();
-  createConnectedTextures().then((module) => {
+  // The build puts a hash of ct_web.wasm in the page, so a new build is not taken from the cache
+  const wasmVersion = document.querySelector("meta[name=ct-wasm]")?.content;
+  const locateFile = (path, prefix) => prefix + path + (path.endsWith(".wasm") && wasmVersion ? "?v=" + wasmVersion : "");
+  createConnectedTextures({ locateFile }).then((module) => {
     ct = module;
     status("");
     updateEmpty();
-  }, (e) => status(`Could not load ct_web.wasm: ${e}`, "error"));
+  }, (e) => {
+    status(`Could not load ct_web.wasm: ${e}`, "error");
+    $("emptyTitle").textContent = "Could not load the tile generator";
+    $("emptyText").textContent = location.protocol === "file:"
+      ? "Browsers do not load it from a file. Serve the folder instead, for example with " +
+        "python3 -m http.server -d build-web/web, and open http://localhost:8000."
+      : "Check that ct_web.js and ct_web.wasm are beside this page.";
+    $("emptyAdd").hidden = true;
+  });
 }
 
 setup();
