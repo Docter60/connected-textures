@@ -23,6 +23,7 @@
 #include "Check.h"
 #include "Cli.h"
 #include "Export.h"
+#include "Hex.h"
 #include "Palette.h"
 #include "Scripts.h"
 #include "Image.h"
@@ -1688,6 +1689,123 @@ void testTileableAndNormals() {
 }
 
 
+void testHex() {
+    // Neighbours, clockwise from the east, for a cell in an even row and one in an odd row
+    const int even[6][2] = {{1, 0}, {0, 1}, {-1, 1}, {-1, 0}, {-1, -1}, {0, -1}};
+    const int odd[6][2] = {{1, 0}, {1, 1}, {0, 1}, {-1, 0}, {0, -1}, {1, -1}};
+    for (int k = 0; k < 6; ++k)
+        for (int row : {1, 2}) {
+            std::vector<std::string> grid(4, "000");
+            const int (*offsets)[2] = row % 2 == 0 ? even : odd;
+            grid[row][1] = '1';
+            grid[row + offsets[k][1]][1 + offsets[k][0]] = '1';
+            CHECK(hexMask(grid, 1, row, 1) == 1 << k);
+            CHECK(hexMask(grid, 1, row, 2) == 0);
+        }
+
+    const int w = 48;
+    std::vector<Image> textures;
+    for (int t = 0; t < 3; ++t) {
+        Image image(w, w, 3);
+        for (int y = 0; y < w; ++y)
+            for (int x = 0; x < w; ++x)
+                for (int c = 0; c < 3; ++c)
+                    image.at(x, y)[c] = (unsigned char)(30 + 100 * t + (x * 7 + y * 13 + c * 5) % 9);
+        textures.push_back(image);
+    }
+    CHECK(throws<std::invalid_argument>([&] { generateHexSet({solidImage(15, 15, {0}), solidImage(15, 15, {9})}, {}); }));
+
+    for (int n : {2, 3}) {
+        HexOptions options;
+        options.variants = 2;
+        options.seed = 7;
+        const HexSet set = generateHexSet(std::vector<Image>(textures.begin(), textures.begin() + n), options);
+        const int h = set.tileHeight;
+        CHECK(set.tileWidth == w && h % 4 == 0 && std::abs(h - w * 2.0 / std::sqrt(3.0)) <= 2.0);
+        CHECK(set.layered == (n > 2));
+        CHECK(hexSheetCells(set).size() == (size_t)set.variants * (1 + (n - 1) * HEX_MASKS));
+        const Image sheet = composeHexSheet(set);
+        CHECK(sheet.width == 8 * w && sheet.height == set.variants * (1 + 8 * (n - 1)) * h);
+        const HexSet again = generateHexSet(std::vector<Image>(textures.begin(), textures.begin() + n), options);
+        CHECK(again.tile(1, 1, 21).pixels == set.tile(1, 1, 21).pixels);
+
+        // The hexagons tile the plane: every pixel lies in exactly one tile
+        const Image& plain = set.tile(0, 0, 0);
+        const int a = plain.channels - 1;
+        auto owner = [&](int x, int y) {
+            int found = -1, count = 0;
+            for (int r = y / (3 * h / 4) - 2; r <= y / (3 * h / 4) + 1; ++r)
+                for (int c = x / w - 2; c <= x / w + 1; ++c) {
+                    const int tx = x - c * w - (r % 2 != 0 ? w / 2 : 0), ty = y - r * (3 * h / 4);
+                    if (tx >= 0 && ty >= 0 && tx < w && ty < h && plain.sample(tx, ty, a) > 0) {
+                        found = r * 1000 + c;
+                        ++count;
+                    }
+                }
+            return count == 1 ? found : -1;
+        };
+        bool once = true;
+        for (int y = 2 * h; y < 5 * h; ++y)
+            for (int x = 2 * w; x < 5 * w; ++x)
+                once = once && owner(x, y) >= 0;
+        CHECK(once);
+
+        // A closed side shows the plain lowest terrain (or nothing, in layers) right up to it
+        for (int t = 1; t < n; ++t) {
+            const Image& none = set.tile(0, t, 0), & all = set.tile(0, t, HEX_MASKS - 1);
+            bool edges = true, full = true;
+            for (int y = 0; y < h; ++y)
+                for (int x = 0; x < w; ++x) {
+                    if (plain.sample(x, y, a) == 0)
+                        continue;
+                    full = full && all.sample(x, y, a) == (unsigned)all.maxValue();
+                    const bool edge = x == 0 || y == 0 || x == w - 1 || y == h - 1 || plain.sample(x - 1, y, a) == 0 ||
+                                      plain.sample(x + 1, y, a) == 0 || plain.sample(x, y - 1, a) == 0 ||
+                                      plain.sample(x, y + 1, a) == 0;
+                    if (edge)
+                        for (int c = 0; c <= a; ++c)
+                            edges = edges && (set.layered ? none.sample(x, y, a) == 0
+                                                          : none.sample(x, y, c) == plain.sample(x, y, c));
+                }
+            CHECK(edges);
+            CHECK(full);
+        }
+
+        // Maps are seamless: no step between tiles is larger than the steps inside them
+        std::mt19937 rng(11);
+        std::vector<std::string> grid(9, std::string(9, '0'));
+        for (std::string& row : grid)
+            for (char& c : row)
+                c = (char)('0' + rng() % n);
+        const Image map = renderHexMap(set, grid);
+        int inside = 0, across = 0;
+        bool opaque = true;
+        for (int y = h; y < map.height - h; ++y)
+            for (int x = w; x < map.width - w; ++x) {
+                opaque = opaque && map.sample(x, y, a) == (unsigned)map.maxValue();
+                for (const auto& [dx, dy] : {std::pair{1, 0}, std::pair{0, 1}}) {
+                    int step = 0;
+                    for (int c = 0; c < a; ++c)
+                        step = std::max(step, std::abs((int)map.sample(x, y, c) - (int)map.sample(x + dx, y + dy, c)));
+                    int& largest = owner(x, y) == owner(x + dx, y + dy) ? inside : across;
+                    largest = std::max(largest, step);
+                }
+            }
+        CHECK(opaque);
+        CHECK(inside > 20);
+        CHECK(across <= inside + 6 && across < 70); // a seam that breaks at a border steps by 100
+
+        ExportInfo info;
+        info.image = "hex.png";
+        info.imageWidth = sheet.width;
+        info.imageHeight = sheet.height;
+        const std::string json = hexJson(set, info), tres = godotHexTileset(set, info);
+        CHECK(json.find("\"hex\"") != std::string::npos);
+        CHECK(tres.find("tile_shape = 3") != std::string::npos && tres.find("terrain_set_0/mode = 2") != std::string::npos);
+        CHECK(throws<std::invalid_argument>([&] { parseSheetDescription(json); }));
+    }
+}
+
 void testSheetCheck() {
     // Every pair of tiles that lies side by side in maps is a pair the check compares
     const int size = 16;
@@ -2213,6 +2331,7 @@ int main() {
         {"isometric", testIsometric},
         {"tileable and normals", testTileableAndNormals},
         {"sheet check", testSheetCheck},
+        {"hexagonal tiles", testHex},
         {"image round trip", testImageRoundTrip},
         {"png formats", testPngFormats},
         {"convert image", testConvertImage},

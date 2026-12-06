@@ -26,6 +26,7 @@
 #include "Check.h"
 #include "Cli.h"
 #include "Export.h"
+#include "Hex.h"
 #include "Level.h"
 #include "Package.h"
 #include "Palette.h"
@@ -282,6 +283,10 @@ fs::path settingsFileOf(const ct::CliOptions& options) {
  *
  * @param sheets receives the colour sheets written
  */
+void generateHex(const ct::CliOptions& options, const ct::Settings& settings, const std::vector<ct::Image>& terrains,
+                 const std::vector<fs::path>& terrainPaths, const ct::LevelGrid* level);
+
+
 void generate(ct::CliOptions options, std::vector<fs::path>& sheets) {
     // Settings: defaults, then the settings file, then command-line options
     ct::Settings settings;
@@ -480,6 +485,10 @@ void generate(ct::CliOptions options, std::vector<fs::path>& sheets) {
                 if (ct::levelTerrain(c) >= terrainCount)
                     throw ct::UsageError(options.level.string() + ": terrain " + std::string(1, c) + " is not one of the " +
                                          std::to_string(terrainCount) + " given");
+    }
+    if (options.hex) {
+        generateHex(options, settings, inputs.terrains, terrainPaths, level ? &*level : nullptr);
+        return;
     }
     for (const fs::path& path : options.levelOut) {
         const std::string extension = lowerCase(path.extension().string());
@@ -793,6 +802,82 @@ void generateAll(const ct::CliOptions& options, const std::vector<ct::CliOptions
     }
     if (!options.atlas.empty())
         writeAtlas(sheets, options.atlas);
+}
+
+
+/** --layout hex: hexagonal tiles, with the sheet, preview, Godot TileSet, JSON and levels as text or PNG */
+void generateHex(const ct::CliOptions& options, const ct::Settings& settings, const std::vector<ct::Image>& terrains,
+                 const std::vector<fs::path>& terrainPaths, const ct::LevelGrid* level) {
+    const bool others = !options.tiled.empty() || !options.gameMaker.empty() || !options.gml.empty() ||
+                        !options.gml1.empty() || !options.gdscript.empty() || !options.godotShader.empty() ||
+                        !options.gmShader.empty() || !options.glsl.empty() || options.unity || !options.ldtk.empty() ||
+                        !options.gameMakerPackage.empty() || !options.godotProject.empty() || options.mask ||
+                        options.split || !options.maps.empty() || options.isometric || !options.tileSeeds.empty() ||
+                        !options.palette.empty() || options.colors > 0;
+    if (others)
+        throw ct::UsageError("Hexagonal tiles come with --preview, --godot, --json and --level-out (.txt or .png); "
+                             "the other files and options are for square tiles");
+    if (settings.frames > 1 || settings.crossings > 1 || settings.edgeWidth.value > 0.0 ||
+        settings.shadeWidth.value > 0.0 || settings.cliff.value > 0.0 || settings.patches > 0 ||
+        settings.normalMap > 0.0 || settings.dither != ct::Dither::None)
+        throw ct::UsageError("Hexagonal tiles take blend, roughness, padding and tileable; not animation, crossings, "
+                             "decorations, patches, dithering or normal maps");
+    for (const fs::path& path : options.levelOut) {
+        const std::string extension = lowerCase(path.extension().string());
+        if (!level)
+            throw ct::UsageError("--level-out needs --level");
+        if (extension != ".txt" && extension != ".png")
+            throw ct::UsageError("With hexagonal tiles, --level-out writes .txt or .png files, not " + path.string());
+    }
+    int width = 0;
+    for (const ct::Image& t : terrains)
+        if (!t.empty())
+            width = t.width;
+    const uint64_t firstSeed = options.seed ? *options.seed : randomSeed();
+    for (int sheet = 1; sheet <= options.count; ++sheet) {
+        ct::HexOptions hex;
+        hex.blend = settings.blend.fraction(width);
+        hex.roughness = settings.roughness;
+        hex.variants = options.variants;
+        hex.seed = firstSeed + (uint64_t)(sheet - 1);
+        const ct::HexSet set = ct::generateHexSet(terrains, hex);
+        std::cout << "Seed " << hex.seed << std::endl;
+        const fs::path output = withSuffix(options.output, sheet, options.count);
+        const ct::Image image = ct::composeHexSheet(set, settings.padding);
+        ct::savePng(image, output);
+        std::cout << "Wrote " << output.string() << std::endl;
+
+        ct::ExportInfo info;
+        info.name = output.stem().string();
+        info.terrainNames = terrainNames(terrainPaths);
+        info.padding = settings.padding;
+        info.imageWidth = image.width;
+        info.imageHeight = image.height;
+        if (!options.godot.empty()) {
+            const fs::path file = withSuffix(options.godot, sheet, options.count);
+            info.image = ct::relativeImagePath(file, output);
+            writeText(file, ct::godotHexTileset(set, info));
+        }
+        if (!options.json.empty()) {
+            const fs::path file = withSuffix(options.json, sheet, options.count);
+            info.image = ct::relativeImagePath(file, output);
+            writeText(file, ct::hexJson(set, info));
+        }
+        for (const fs::path& path : options.levelOut) {
+            const fs::path file = withSuffix(path, sheet, options.count);
+            if (lowerCase(path.extension().string()) == ".png") {
+                ct::savePng(ct::renderHexMap(set, *level), file);
+                std::cout << "Wrote " << file.string() << std::endl;
+            } else {
+                writeText(file, ct::levelText(*level));
+            }
+        }
+        if (!options.preview.empty()) {
+            const fs::path preview = withSuffix(options.preview, sheet, options.count);
+            ct::savePng(ct::renderHexMap(set, level ? *level : ct::hexPreviewGrid(set)), preview);
+            std::cout << "Wrote preview " << preview.string() << std::endl;
+        }
+    }
 }
 
 

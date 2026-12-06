@@ -254,6 +254,8 @@ SheetDescription parseSheetDescription(const std::string& text) {
     if (!kind || kind->type != Json::String)
         throw std::invalid_argument("The sheet description has no \"kind\"");
     d.kind = kind->text;
+    if (d.kind == "hex")
+        throw std::invalid_argument("Hexagonal sheets can't be checked yet: --check takes corner, blob and path sheets");
     if (d.kind != "corner" && d.kind != "blob" && d.kind != "path")
         throw std::invalid_argument("Unknown tile kind \"" + d.kind + "\" in the sheet description");
     const Json* layout = json.get("layout");

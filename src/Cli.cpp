@@ -43,6 +43,9 @@ void printUsage(std::ostream& out) {
            "                           rpgmaker-xp: RPG Maker XP autotile\n"
            "                           paths: 16 path tiles that join their side neighbours\n"
            "                             (roads, rivers), after the plain bottom texture\n"
+           "                           hex: 64 pointy-top hexagon tiles a terrain (one per map\n"
+           "                             cell, odd rows half a tile right) after the plain\n"
+           "                             lowest texture; with --preview, --godot, --json\n"
            "      --isometric          make 2:1 diamond tiles for isometric maps from the (square)\n"
            "                           tiles, as the ground looks in an isometric view\n"
            "      --iso-width <px>     width of the diamonds, a multiple of 4 (default: the tile\n"
@@ -300,12 +303,13 @@ CliOptions parseCommandLine(int argc, const char* const argv[]) {
             options.writeSettings = value();
         } else if (name == "layout") {
             std::string text = value();
-            std::optional<Layout> layout = findLayout(text);
+            options.hex = text == "hex";
+            std::optional<Layout> layout = options.hex ? std::optional<Layout>(Layout::Dual) : findLayout(text);
             if (!layout) {
                 std::string names;
                 for (const LayoutInfo& info : layouts())
                     names += std::string(names.empty() ? "" : ", ") + info.name;
-                throw UsageError("--layout must be one of " + names + ", not \"" + text + "\"");
+                throw UsageError("--layout must be one of " + names + ", hex, not \"" + text + "\"");
             }
             options.layout = *layout;
         } else if (name == "preview") {

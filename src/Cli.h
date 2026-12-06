@@ -49,6 +49,7 @@ struct CliOptions {
     fs::path writeSettings;
     std::optional<uint64_t> seed;
     Layout layout = Layout::Dual;
+    bool hex = false;   ///< --layout hex: hexagonal tiles (see Hex.h)
     fs::path preview;
     int count = 1;
     /** Versions of every tile generated into one sheet */
